@@ -155,9 +155,9 @@ for_window [app_id="mpv"] inhibit_idle visible
 exec sh -c 'sleep 10; sudo -n /usr/local/bin/dgpu-off'
 exec brightnessctl set 60%
 exec swayidle -w \
-    timeout 120 'brightnessctl -s set 60%' \
+    timeout 520 'brightnessctl -s set 10%' \
         resume 'brightnessctl -r' \
-    timeout 150 'swaylock -f -c 000000' \
-    timeout 180 'swaymsg "output * power off"' \
+    timeout 550 'swaylock -f -c 000000' \
+    timeout 580 'swaymsg "output * power off"' \
         resume 'swaymsg "output * power on"' \
     before-sleep 'swaylock -f -c 000000'
