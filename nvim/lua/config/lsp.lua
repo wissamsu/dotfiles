@@ -100,6 +100,13 @@ local function resolve_command(mason_name, system_names)
   return mason_path
 end
 
+--sqls
+vim.lsp.config('sqls', {
+  cmd = { resolve_command('sqls') },
+  filetypes = { 'sql', 'mysql' },
+  root_markers = { '.git' },
+})
+
 vim.lsp.config('taplo', {
   cmd = { resolve_command('taplo'), 'lsp', 'stdio' },
   filetypes = { 'toml' },
@@ -2171,4 +2178,5 @@ vim.lsp.enable({
   'groovyls',
   'helm_ls',
   'taplo',
+  'sqls',
 })

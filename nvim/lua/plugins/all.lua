@@ -2,6 +2,7 @@
 local rocks = vim.uv.os_homedir() .. "/.luarocks/share/lua/5.1/"
 package.path = package.path .. ";" .. rocks .. "?.lua;" .. rocks .. "?/init.lua"
 local kotlin_prefetch_cache = {}
+local sql_ft = { sql = true, mysql = true, plsql = true }
 return {
   {
     "nvim-mini/mini.nvim",
@@ -637,6 +638,7 @@ return {
     'skanehira/github-actions.nvim',
     config = function(_, opts)
       require('github-actions').setup(opts)
+      local group = vim.api.nvim_create_augroup('GhaTweaks', { clear = true })
       local function color_logs(buf)
         if not vim.api.nvim_buf_is_valid(buf) then return end
 
@@ -652,8 +654,8 @@ return {
           GhaLogOk      = 'DiagnosticOk',
           GhaLogFail    = 'DiagnosticError',
         }
-        for group, target in pairs(links) do
-          vim.api.nvim_set_hl(0, group, { link = target, default = true })
+        for name, target in pairs(links) do
+          vim.api.nvim_set_hl(0, name, { link = target, default = true })
         end
 
         vim.api.nvim_buf_call(buf, function()
@@ -695,7 +697,9 @@ return {
       })
       -- when logs open: close the history float and any leftover empty window
       vim.api.nvim_create_autocmd('BufWinEnter', {
+        group = group,
         callback = function(ev)
+          if vim.bo[ev.buf].buftype == '' and vim.api.nvim_buf_get_name(ev.buf) ~= '' then return end
           -- slight delay so the plugin has finished creating its windows/buffers
           vim.defer_fn(function()
             if not vim.api.nvim_buf_is_valid(ev.buf) then return end
@@ -742,6 +746,7 @@ return {
         end,
       })
       vim.api.nvim_create_autocmd({ 'BufEnter', 'BufWinEnter' }, {
+        group = group,
         callback = function(ev)
           if not vim.api.nvim_buf_get_name(ev.buf):find('Run History', 1, true) then
             return
@@ -1127,9 +1132,9 @@ return {
       sources = {
         default = { 'lsp', 'path', 'snippets', 'buffer' },
         per_filetype = {
-          sql = { 'dadbod', 'snippets', 'buffer' },
-          mysql = { 'dadbod', 'snippets', 'buffer' },
-          plsql = { 'dadbod', 'snippets', 'buffer' },
+          sql = { inherit_defaults = true, 'dadbod' },
+          mysql = { inherit_defaults = true, 'dadbod' },
+          plsql = { inherit_defaults = true, 'dadbod' },
           yaml = { inherit_defaults = true, 'docker_tags', 'docker_env', 'docker_volumes', 'docker_ports' },
           yml = { inherit_defaults = true, 'docker_tags', 'docker_env', 'docker_volumes', 'docker_ports' },
           ['yaml.docker-compose'] = { inherit_defaults = true, 'docker_tags', 'docker_env', 'docker_volumes', 'docker_ports' },
@@ -1328,6 +1333,11 @@ return {
       },
       fuzzy = {
         sorts = {
+          function(a, b)
+            if not sql_ft[vim.bo.filetype] then return nil end
+            local la, lb = a.source_id == 'lsp', b.source_id == 'lsp'
+            if la ~= lb then return la end
+          end,
           'exact',
           'score',
           function(a, b)
