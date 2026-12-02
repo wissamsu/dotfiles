@@ -230,18 +230,22 @@ return {
         callback = function(args) decorate(args.data.buf_id) end,
       })
 
+      local diag_timer = vim.uv.new_timer()
+      local decorate_open_explorers = vim.schedule_wrap(function()
+        local state = require("mini.files").get_explorer_state()
+        if not state then return end
+        for _, w in ipairs(state.windows) do
+          if vim.api.nvim_win_is_valid(w.win_id) then
+            decorate(vim.api.nvim_win_get_buf(w.win_id))
+          end
+        end
+      end)
+
       vim.api.nvim_create_autocmd("DiagnosticChanged", {
         callback = function()
           diag_dirty = true
-          vim.schedule(function()
-            local state = require("mini.files").get_explorer_state()
-            if not state then return end
-            for _, w in ipairs(state.windows) do
-              if vim.api.nvim_win_is_valid(w.win_id) then
-                decorate(vim.api.nvim_win_get_buf(w.win_id))
-              end
-            end
-          end)
+          diag_timer:stop()
+          diag_timer:start(500, 0, decorate_open_explorers)
         end,
       })
 
