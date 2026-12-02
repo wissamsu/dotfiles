@@ -3,6 +3,7 @@ local rocks = vim.uv.os_homedir() .. "/.luarocks/share/lua/5.1/"
 package.path = package.path .. ";" .. rocks .. "?.lua;" .. rocks .. "?/init.lua"
 local kotlin_prefetch_cache = {}
 local sql_ft = { sql = true, mysql = true, plsql = true }
+local sql_source_priority = { dadbod = 1, lsp = 2, path = 3, buffer = 4, snippets = 5 }
 return {
   {
     "nvim-mini/mini.nvim",
@@ -1335,8 +1336,9 @@ return {
         sorts = {
           function(a, b)
             if not sql_ft[vim.bo.filetype] then return nil end
-            local la, lb = a.source_id == 'lsp', b.source_id == 'lsp'
-            if la ~= lb then return la end
+            local pa = sql_source_priority[a.source_id] or 3
+            local pb = sql_source_priority[b.source_id] or 3
+            if pa ~= pb then return pa < pb end
           end,
           'exact',
           'score',
