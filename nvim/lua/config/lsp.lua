@@ -1269,10 +1269,27 @@ local jdtls_jvm_args = {
   '-Xlog:disable',
 }
 
+local leetcode_dir = vim.fs.normalize(vim.fn.stdpath('data') .. '/leetcode')
+
+local function is_leetcode_root(root)
+  if not root or root == '' then return false end
+  root = vim.fs.normalize(root)
+  return root == leetcode_dir or root:sub(1, #leetcode_dir + 1) == leetcode_dir .. '/'
+end
+
 local function start_jdtls(dispatchers, config)
   local root = config.root_dir or vim.fn.getcwd()
   local workspace = jdtls_workspace(root)
   vim.fn.mkdir(workspace, 'p')
+
+  if is_leetcode_root(root) then
+    config.settings = config.settings or {}
+    config.settings.java = vim.tbl_deep_extend('force', config.settings.java or {}, {
+      autobuild = { enabled = false },
+      implementationCodeLens = 'none',
+      referencesCodeLens = { enabled = false },
+    })
+  end
 
   local bundles = spring_boot_bundles()
   local dbg_jar = java_debug_plugin_jar()

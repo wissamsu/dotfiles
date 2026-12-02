@@ -461,7 +461,7 @@ return {
     opts = {
       autocmd = {
         enabled = true,
-        updatetime = 1,
+        updatetime = -1,
       },
       sign = { enabled = true },
       virtual_text = { enabled = false },
@@ -2371,7 +2371,7 @@ return {
       integrations = {
         markdown = {
           enabled = true,
-          filetypes = { "markdown", "leetcode.nvim" },
+          filetypes = { "markdown" },
         },
       },
     },
