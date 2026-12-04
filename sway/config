@@ -154,6 +154,7 @@ for_window [app_id="firefox"] inhibit_idle fullscreen
 for_window [app_id="mpv"] inhibit_idle visible
 exec sh -c 'sleep 10; sudo -n /usr/local/bin/dgpu-off'
 exec brightnessctl set 60%
+bindswitch --locked lid:off exec swaymsg "output * power on"
 exec swayidle -w \
     timeout 520 'brightnessctl -s set 10%' \
         resume 'brightnessctl -r' \
