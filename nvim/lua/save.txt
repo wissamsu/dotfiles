@@ -1,9 +1,0 @@
-Context: Void Linux, MacBookPro13,3 (CS8409/CS42L83, subsystem 106b:3900), kernel 6.18.56_1, PipeWire, deep S3, sudo password 0180.
-
-Before rebooting we applied upstream PR #220 to /home/wiss/snd_hda_macbookpro/patch_cirrus/cirrus_apple.h and rebuilt/reinstalled the out-of-tree module at /lib/modules/6.18.56_1/updates/codecs/cirrus/snd-hda-codec-cs8409.ko (new md5 2b7247a7ef6333802971c6d24fd1ebeb; old md5 b2e047961d6bead1fb5a933a3e4ee8a8).
-
-Backups: /home/wiss/audio-fix-backup/ contains the old working .ko (snd-hda-codec-cs8409-6.18.56_1.ko) and the original cirrus_apple.h.orig. The repo patch can also be reverted with: git -C /home/wiss/snd_hda_macbookpro checkout -- patch_cirrus/cirrus_apple.h
-
-Problem after reboot: <describe what happened — e.g. no sound after lid resume, module failed to load, no sound card, boot issue, etc.>
-
-Please diagnose from here. If the new module is the problem, roll back by copying /home/wiss/audio-fix-backup/snd-hda-codec-cs8409-6.18.56_1.ko to /lib/modules/6.18.56_1/updates/codecs/cirrus/snd-hda-codec-cs8409.ko, running sudo depmod -a, and rebooting. Don't make other changes without asking.
