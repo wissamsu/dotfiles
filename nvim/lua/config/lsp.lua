@@ -1777,7 +1777,7 @@ vim.lsp.config('jdtls', {
       },
       inlayHints = {
         parameterNames = {
-          enabled = 'none',
+          enabled = 'all',
         },
       },
       signatureHelp = {
