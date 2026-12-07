@@ -96,6 +96,48 @@ return {
         vim.api.nvim_set_hl(0, "JavaKindException", { fg = "#f0b429" })
       end
       set_hl()
+      local map = require('mini.map')
+      map.setup({
+        integrations = {
+          map.gen_integration.builtin_search(),
+          map.gen_integration.diagnostic(),
+          map.gen_integration.gitsigns(),
+        },
+        symbols = { encode = map.gen_encode_symbols.dot('4x2') },
+        window = {
+          focusable = true,
+          width = 25,
+          show_integration_count = false,
+        },
+      })
+      -- no vim.schedule(MiniMap.open) anymore
+
+      -- <C-w>l: from the rightmost window, open the minimap and jump into it
+      vim.keymap.set('n', '<C-w>l', function()
+        if vim.fn.winnr('l') == vim.fn.winnr() then
+          MiniMap.open()
+          vim.schedule(MiniMap.toggle_focus)
+        else
+          vim.cmd('wincmd l')
+        end
+      end, { desc = 'Window right (or open minimap)' })
+
+      -- Close the minimap as soon as focus leaves it
+      vim.api.nvim_create_autocmd('WinLeave', {
+        callback = function()
+          if vim.bo.filetype == 'minimap' then
+            vim.schedule(MiniMap.close)
+          end
+        end,
+      })
+
+      -- <C-w>h inside the minimap: go back to your code (the map closes itself)
+      vim.api.nvim_create_autocmd('FileType', {
+        pattern = 'minimap',
+        callback = function(args)
+          vim.keymap.set('n', '<C-w>h', '<cmd>wincmd p<cr>', { buffer = args.buf, desc = 'Back to code' })
+        end,
+      })
       require("mini.indentscope").setup({
         symbol = "│",
         draw = {
