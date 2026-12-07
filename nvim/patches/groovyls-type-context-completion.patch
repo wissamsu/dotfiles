@@ -1,0 +1,124 @@
+--- a/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java
++++ b/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java
+@@ -106,6 +106,20 @@
+ 		isIncomplete = false;
+ 		List<CompletionItem> items = new ArrayList<>();
+ 
++		String typeContextPrefix = getTypeContextPrefix(contents, position);
++		if (typeContextPrefix != null) {
++			ASTNode typeContextNode = offsetNode;
++			if (typeContextNode == null && !ast.getClassNodes().isEmpty()) {
++				typeContextNode = ast.getClassNodes().get(0);
++			}
++			populateTypes(typeContextNode, typeContextPrefix, new HashSet<>(), true, true, false, items,
++					contents);
++			if (isIncomplete) {
++				return CompletableFuture.completedFuture(Either.forRight(new CompletionList(true, items)));
++			}
++			return CompletableFuture.completedFuture(Either.forLeft(items));
++		}
++
+ 		if (offsetNode == null) {
+ 			String annotationPrefix = getAnnotationPrefix(contents, position);
+ 			if (annotationPrefix != null) {
+@@ -446,15 +460,29 @@
+ 
+ 	private void populateTypes(ASTNode offsetNode, String namePrefix, Set<String> existingNames, boolean includeClasses,
+ 			boolean includeInterfaces, boolean includeEnums, List<CompletionItem> items) {
+-		Range addImportRange = GroovyASTUtils.findAddImportRange(offsetNode, ast);
++		populateTypes(offsetNode, namePrefix, existingNames, includeClasses, includeInterfaces, includeEnums, items,
++				null);
++	}
+ 
+-		ModuleNode enclosingModule = (ModuleNode) GroovyASTUtils.getEnclosingNodeOfType(offsetNode, ModuleNode.class,
+-				ast);
+-		String enclosingPackageName = enclosingModule != null ? enclosingModule.getPackageName() : null;
+-		List<String> importNames = enclosingModule != null
+-				? enclosingModule.getImports().stream().map(importNode -> importNode.getClassName())
+-						.collect(Collectors.toList())
+-				: Collections.emptyList();
++	private void populateTypes(ASTNode offsetNode, String namePrefix, Set<String> existingNames, boolean includeClasses,
++			boolean includeInterfaces, boolean includeEnums, List<CompletionItem> items, String contents) {
++		Range addImportRange;
++		String enclosingPackageName;
++		List<String> importNames;
++		if (contents != null) {
++			addImportRange = findAddImportRange(contents);
++			enclosingPackageName = findPackageName(contents);
++			importNames = findImportNames(contents);
++		} else {
++			addImportRange = GroovyASTUtils.findAddImportRange(offsetNode, ast);
++			ModuleNode enclosingModule = (ModuleNode) GroovyASTUtils.getEnclosingNodeOfType(offsetNode,
++					ModuleNode.class, ast);
++			enclosingPackageName = enclosingModule != null ? enclosingModule.getPackageName() : null;
++			importNames = enclosingModule != null
++					? enclosingModule.getImports().stream().map(importNode -> importNode.getClassName())
++							.collect(Collectors.toList())
++					: Collections.emptyList();
++		}
+ 
+ 		List<CompletionItem> localClassItems = ast.getClassNodes().stream().filter(classNode -> {
+ 			if (isIncomplete) {
+@@ -768,6 +796,62 @@
+ 		return contents.substring(start, offset);
+ 	}
+ 
++	private String getTypeContextPrefix(String contents, Position position) {
++		if (contents == null) {
++			return null;
++		}
++		int offset = Positions.getOffset(contents, position);
++		if (offset < 0 || offset > contents.length()) {
++			return null;
++		}
++		int lineStart = contents.lastIndexOf('\n', offset - 1) + 1;
++		String lineBefore = contents.substring(lineStart, offset);
++		String trimmed = lineBefore.trim();
++		if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
++			return null;
++		}
++		if (countChar(lineBefore, '"') % 2 != 0 || countChar(lineBefore, '\'') % 2 != 0) {
++			return null;
++		}
++		String keyword = null;
++		int keywordIndex = -1;
++		for (String candidate : new String[] { "extends", "implements", "permits" }) {
++			int index = lineBefore.lastIndexOf(candidate);
++			if (index <= keywordIndex) {
++				continue;
++			}
++			int before = index - 1;
++			if (before >= 0 && Character.isJavaIdentifierPart(lineBefore.charAt(before))) {
++				continue;
++			}
++			int after = index + candidate.length();
++			if (after < lineBefore.length() && Character.isJavaIdentifierPart(lineBefore.charAt(after))) {
++				continue;
++			}
++			if (isInStringOrComment(contents, lineStart + index)) {
++				continue;
++			}
++			keywordIndex = index;
++			keyword = candidate;
++		}
++		if (keywordIndex < 0) {
++			return null;
++		}
++		String rest = lineBefore.substring(keywordIndex + keyword.length());
++		int lastComma = rest.lastIndexOf(',');
++		if (lastComma >= 0) {
++			rest = rest.substring(lastComma + 1);
++		}
++		rest = rest.trim();
++		for (int i = 0; i < rest.length(); i++) {
++			char c = rest.charAt(i);
++			if (!Character.isJavaIdentifierPart(c) && c != '$') {
++				return null;
++			}
++		}
++		return rest;
++	}
++
+ 	private boolean isInStringOrComment(String contents, int offset) {
+ 		int lineStart = contents.lastIndexOf('\n', offset - 1) + 1;
+ 		String lineBefore = contents.substring(lineStart, Math.min(offset, contents.length()));

@@ -1,0 +1,218 @@
+{
+  "Spock specification": {
+    "prefix": "spockspec",
+    "body": [
+      "package ${1:com.example}",
+      "",
+      "import spock.lang.Specification",
+      "",
+      "class ${2:MySpec} extends Specification {",
+      "",
+      "  $0",
+      "}",
+      ""
+    ],
+    "description": "Spock Specification class"
+  },
+  "Spock Specification class": {
+    "prefix": "specclass",
+    "body": [
+      "class ${1:MySpec} extends Specification {",
+      "",
+      "  $0",
+      "}",
+      ""
+    ],
+    "description": "Spock Specification class without package or import"
+  },
+  "Spock feature": {
+    "prefix": "spockfeature",
+    "body": [
+      "  def \"${1:feature name}\"() {",
+      "    given: \"${2:some initial state}\"",
+      "    $3",
+      "",
+      "    when: \"${4:an action is performed}\"",
+      "    $5",
+      "",
+      "    then: \"${6:the expected outcome}\"",
+      "    $0",
+      "  }"
+    ],
+    "description": "Given / when / then feature method"
+  },
+  "Spock given block": {
+    "prefix": "given",
+    "body": [
+      "    given: \"${1:some initial state}\"",
+      "    $0"
+    ],
+    "description": "Spock given block"
+  },
+  "Spock when block": {
+    "prefix": "when",
+    "body": [
+      "    when: \"${1:an action is performed}\"",
+      "    $0"
+    ],
+    "description": "Spock when block"
+  },
+  "Spock then block": {
+    "prefix": "then",
+    "body": [
+      "    then: \"${1:the expected outcome}\"",
+      "    $0"
+    ],
+    "description": "Spock then block"
+  },
+  "Spock expect block": {
+    "prefix": "expect",
+    "body": [
+      "    expect: \"${1:the expected outcome}\"",
+      "    $0"
+    ],
+    "description": "Spock expect block"
+  },
+  "Spock cleanup block": {
+    "prefix": "cleanup",
+    "body": [
+      "    cleanup: \"${1:release resources}\"",
+      "    $0"
+    ],
+    "description": "Spock cleanup block"
+  },
+  "Spock and block": {
+    "prefix": "and",
+    "body": [
+      "    and: \"${1:additional condition}\"",
+      "    $0"
+    ],
+    "description": "Spock and block"
+  },
+  "Spock where block": {
+    "prefix": "where",
+    "body": [
+      "    where:",
+      "    ${1:input} | ${2:expected}",
+      "    ${3:value} | ${4:result}",
+      "    $0"
+    ],
+    "description": "Spock data-driven where block"
+  },
+  "Spock thrown": {
+    "prefix": "thrown",
+    "body": [
+      "    def e = thrown(${1:Exception})",
+      "    e.message == \"${2:expected message}\"",
+      "    $0"
+    ],
+    "description": "Expect an exception"
+  },
+  "Spock notThrown": {
+    "prefix": "notthrown",
+    "body": [
+      "    notThrown(${1:Exception})",
+      "    $0"
+    ],
+    "description": "Expect no exception"
+  },
+  "Spock interaction": {
+    "prefix": "interaction",
+    "body": [
+      "    ${1:1} * ${2:mock.method(${3:args})} >> ${4:result}",
+      "    $0"
+    ],
+    "description": "Spock interaction in a then block"
+  },
+  "Spock Mock": {
+    "prefix": "spockmock",
+    "body": [
+      "def ${1:name} = Mock(${2:Type})",
+      "$0"
+    ],
+    "description": "Create a Spock Mock"
+  },
+  "Spock Stub": {
+    "prefix": "spockstub",
+    "body": [
+      "def ${1:name} = Stub(${2:Type})",
+      "$0"
+    ],
+    "description": "Create a Spock Stub"
+  },
+  "Spock Spy": {
+    "prefix": "spockspy",
+    "body": [
+      "def ${1:name} = Spy(${2:Type})",
+      "$0"
+    ],
+    "description": "Create a Spock Spy"
+  },
+  "Spock Unroll feature": {
+    "prefix": "unroll",
+    "body": [
+      "  @Unroll",
+      "  def \"${1:feature}\"() {",
+      "    expect:",
+      "    $2",
+      "",
+      "    where:",
+      "    ${3:input} | ${4:expected}",
+      "    ${5:value} | ${6:result}",
+      "    $0",
+      "  }"
+    ],
+    "description": "Unrolled data-driven feature method"
+  },
+  "Spock @SpringBootTest": {
+    "prefix": "springboottest",
+    "body": [
+      "@SpringBootTest",
+      "class ${1:MySpec} extends Specification {",
+      "",
+      "  $0",
+      "}"
+    ],
+    "description": "Spock specification bootstrapped with Spring"
+  },
+  "Spock @Transactional": {
+    "prefix": "transactional",
+    "body": [
+      "@Transactional",
+      "$0"
+    ],
+    "description": "Spock transactional annotation"
+  },
+  "Spock @Shared": {
+    "prefix": "shared",
+    "body": [
+      "@Shared ${1:Type} ${2:name}${3: = ${4:value}}",
+      "$0"
+    ],
+    "description": "Shared field for a Spock specification"
+  },
+  "Spock @AutoCleanup": {
+    "prefix": "autocleanup",
+    "body": [
+      "@AutoCleanup",
+      "$0"
+    ],
+    "description": "Automatically clean up a field after the specification"
+  },
+  "Spock @Timeout": {
+    "prefix": "spocktimeout",
+    "body": [
+      "@Timeout(${1:1}, unit = ${2:SECONDS})",
+      "$0"
+    ],
+    "description": "Fail a feature after a timeout"
+  },
+  "Spock @Ignore": {
+    "prefix": "spockignore",
+    "body": [
+      "@Ignore(\"${1:reason}\")",
+      "$0"
+    ],
+    "description": "Ignore a feature or specification"
+  }
+}

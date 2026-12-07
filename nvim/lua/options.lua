@@ -40,6 +40,75 @@ vim.api.nvim_create_autocmd("BufWritePre", {
     vim.b[args.buf]._save_had_changes = vim.bo[args.buf].modified
   end,
 })
+
+local groovyfmt_cmd
+
+local function groovyfmt_command()
+  if groovyfmt_cmd == nil then
+    groovyfmt_cmd = vim.fn.exepath("groovyfmt")
+    if groovyfmt_cmd == "" then
+      local fallback = vim.fn.expand("~/.npm-global/bin/groovyfmt")
+      if vim.fn.executable(fallback) == 1 then
+        groovyfmt_cmd = fallback
+      end
+    end
+  end
+  return groovyfmt_cmd ~= "" and groovyfmt_cmd or nil
+end
+
+local function format_groovy(bufnr)
+  if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+    return
+  end
+  local command = groovyfmt_command()
+  if not command then
+    return
+  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then
+    return
+  end
+  local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
+  local cmd = { command, "--stdin", "--stdin-filepath", vim.fs.normalize(name) }
+  local ok, result = pcall(function()
+    return vim.system(cmd, { stdin = text, text = true }):wait(2000)
+  end)
+  if not ok or result.code ~= 0 or not result.stdout or result.stdout == "" then
+    return
+  end
+  if result.stdout == text then
+    return
+  end
+  local lines = vim.split(result.stdout, "\n", { plain = true })
+  if lines[#lines] == "" then
+    table.remove(lines)
+  end
+  vim.api.nvim_buf_call(bufnr, function()
+    local view = vim.fn.winsaveview()
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.fn.winrestview(view)
+  end)
+end
+
+vim.api.nvim_create_autocmd("BufWritePre", {
+  group = vim.api.nvim_create_augroup("GroovyFormatOnSave", { clear = true }),
+  pattern = {
+    "*.groovy",
+    "*.gradle",
+    "*.gvy",
+    "*.gy",
+    "*.gsh",
+    "*.jenkinsfile",
+    "*.jenkins",
+    "Jenkinsfile",
+    "Jenkinsfile.*",
+    "*-Jenkinsfile",
+    "*_Jenkinsfile",
+  },
+  callback = function(args)
+    format_groovy(args.buf)
+  end,
+})
 vim.keymap.set("n", "<CR>", function()
   local function plain_enter()
     vim.api.nvim_feedkeys(vim.keycode("<CR>"), "n", false)

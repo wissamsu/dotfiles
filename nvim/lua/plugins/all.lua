@@ -1878,6 +1878,10 @@ return {
       if ok_kotlin then
         table.insert(adapters, kotlin_adapter)
       end
+      local ok_spock, spock_adapter = pcall(require, "config.test.neotest-spock")
+      if ok_spock then
+        table.insert(adapters, spock_adapter)
+      end
       require("neotest").setup({
         adapters = adapters,
       })

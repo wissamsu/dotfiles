@@ -1,0 +1,12 @@
+diff --git a/src/main/java/net/prominic/groovyls/config/CompilationUnitFactory.java b/src/main/java/net/prominic/groovyls/config/CompilationUnitFactory.java
+index 3a89786..120615c 100644
+--- a/src/main/java/net/prominic/groovyls/config/CompilationUnitFactory.java
++++ b/src/main/java/net/prominic/groovyls/config/CompilationUnitFactory.java
+@@ -143,6 +143,7 @@ public class CompilationUnitFactory implements ICompilationUnitFactory {
+ 				continue;
+ 			}
+ 			if (file.isDirectory()) {
++				result.add(file.getPath());
+ 				for (File child : file.listFiles()) {
+ 					if (!child.getName().endsWith(".jar") || !child.isFile()) {
+ 						continue;
