@@ -205,10 +205,142 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
+local groovyls_pending = {}
+
+local function groovyls_cache_path(root)
+  local dir = vim.fs.joinpath(vim.fn.stdpath('cache'), 'groovyls')
+  vim.fn.mkdir(dir, 'p')
+  return vim.fs.joinpath(dir, vim.fn.sha256(root):sub(1, 16) .. '.classpath')
+end
+
+local function groovyls_signature(root)
+  local parts = {}
+  for _, name in ipairs({ 'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts' }) do
+    local stat = vim.uv.fs_stat(vim.fs.joinpath(root, name))
+    if stat then
+      parts[#parts + 1] = name .. '=' .. tostring(stat.mtime.sec)
+    end
+  end
+  return table.concat(parts, ';')
+end
+
+local function groovyls_cached_classpath(root, signature)
+  if signature == '' then
+    return nil
+  end
+  local ok, lines = pcall(vim.fn.readfile, groovyls_cache_path(root))
+  if not ok or not lines[1] or lines[1] ~= signature or not lines[2] or lines[2] == '' then
+    return nil
+  end
+  return vim.split(lines[2], ':', { trimempty = true })
+end
+
+local function groovyls_maven_cmd(root)
+  if vim.fn.filereadable(vim.fs.joinpath(root, 'pom.xml')) == 0 then
+    return nil
+  end
+
+  local mvnw = vim.fs.joinpath(root, 'mvnw')
+  if vim.fn.executable(mvnw) == 1 then
+    return { mvnw }
+  end
+
+  local mvn = vim.fn.exepath('mvn')
+  if mvn ~= '' then
+    return { mvn }
+  end
+
+  if vim.fn.filereadable(mvnw) == 1 then
+    return { 'sh', mvnw }
+  end
+
+  return nil
+end
+
+local function groovyls_refresh_classpath(client, root, signature)
+  if groovyls_pending[root] then
+    return
+  end
+
+  local runner = groovyls_maven_cmd(root)
+  if not runner then
+    return
+  end
+  groovyls_pending[root] = true
+
+  local out = groovyls_cache_path(root) .. '.tmp'
+  local cmd = vim.list_extend(runner, {
+    '-q',
+    '-Dmdep.outputFile=' .. out,
+    '-Dmdep.includeScope=test',
+    'dependency:build-classpath',
+  })
+
+  vim.system(cmd, { cwd = root, timeout = 60000 }, function(result)
+    vim.schedule(function()
+      groovyls_pending[root] = nil
+      local ok, lines = pcall(vim.fn.readfile, out)
+      vim.fn.delete(out)
+      if result.code ~= 0 or not ok or not lines[1] or lines[1] == '' then
+        return
+      end
+
+      local classpath = vim.split(lines[1], ':', { trimempty = true })
+      pcall(vim.fn.writefile, { signature, lines[1] }, groovyls_cache_path(root))
+
+      if client:is_stopped() then
+        return
+      end
+      client.settings.groovy = vim.tbl_extend('force', client.settings.groovy or {}, {
+        classpath = classpath,
+      })
+      pcall(function()
+        client:notify('workspace/didChangeConfiguration', { settings = client.settings })
+      end)
+    end)
+  end)
+end
+
+local function groovyls_setup_classpath(client)
+  local root = client.root_dir or client.config.root_dir
+  if not root or root == '' then
+    return
+  end
+
+  root = vim.fs.normalize(root)
+  local signature = groovyls_signature(root)
+  local cached = groovyls_cached_classpath(root, signature)
+  if cached then
+    client.settings.groovy = vim.tbl_extend('force', client.settings.groovy or {}, {
+      classpath = cached,
+    })
+    pcall(function()
+      client:notify('workspace/didChangeConfiguration', { settings = client.settings })
+    end)
+    return
+  end
+
+  groovyls_refresh_classpath(client, root, signature)
+end
+
 vim.lsp.config('groovyls', {
   cmd = { resolve_command('groovy-language-server') },
   filetypes = { 'groovy' },
-  root_markers = { 'Jenkinsfile', '.git' },
+  root_markers = {
+    'Jenkinsfile',
+    'pom.xml',
+    'build.gradle',
+    'build.gradle.kts',
+    'settings.gradle',
+    'settings.gradle.kts',
+    'mvnw',
+    'gradlew',
+    '.git',
+  },
+  settings = { groovy = { classpath = {} } },
+  on_init = function(client)
+    groovyls_setup_classpath(client)
+  end,
 })
 
 local cached_token

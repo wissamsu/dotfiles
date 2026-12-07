@@ -1,0 +1,386 @@
+diff --git a/src/main/java/net/prominic/groovyls/GroovyLanguageServer.java b/src/main/java/net/prominic/groovyls/GroovyLanguageServer.java
+index 46e4042..47b4fc8 100644
+--- a/src/main/java/net/prominic/groovyls/GroovyLanguageServer.java
++++ b/src/main/java/net/prominic/groovyls/GroovyLanguageServer.java
+@@ -77,7 +77,7 @@ public class GroovyLanguageServer implements LanguageServer, LanguageClientAware
+             groovyServices.setWorkspaceRoot(workspaceRoot);
+         }
+ 
+-        CompletionOptions completionOptions = new CompletionOptions(false, Arrays.asList("."));
++        CompletionOptions completionOptions = new CompletionOptions(false, Arrays.asList(".", "@"));
+         ServerCapabilities serverCapabilities = new ServerCapabilities();
+         serverCapabilities.setCompletionProvider(completionOptions);
+         serverCapabilities.setTextDocumentSync(TextDocumentSyncKind.Full);
+diff --git a/src/main/java/net/prominic/groovyls/GroovyServices.java b/src/main/java/net/prominic/groovyls/GroovyServices.java
+index b234642..e294bc7 100644
+--- a/src/main/java/net/prominic/groovyls/GroovyServices.java
++++ b/src/main/java/net/prominic/groovyls/GroovyServices.java
+@@ -257,7 +257,7 @@ public class GroovyServices implements TextDocumentService, WorkspaceService, La
+ 
+ 		CompletableFuture<Either<List<CompletionItem>, CompletionList>> result = null;
+ 		try {
+-			CompletionProvider provider = new CompletionProvider(astVisitor, classGraphScanResult);
++			CompletionProvider provider = new CompletionProvider(astVisitor, classGraphScanResult, fileContentsTracker);
+ 			result = provider.provideCompletion(params.getTextDocument(), params.getPosition(), params.getContext());
+ 		} finally {
+ 			if (originalSource != null) {
+diff --git a/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java b/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java
+index a8802ed..41a0c67 100644
+--- a/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java
++++ b/src/main/java/net/prominic/groovyls/providers/CompletionProvider.java
+@@ -23,6 +23,7 @@ import java.net.URI;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.Collections;
++import java.util.Comparator;
+ import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+@@ -31,6 +32,7 @@ import java.util.stream.Collectors;
+ 
+ import org.codehaus.groovy.ast.ASTNode;
+ import org.codehaus.groovy.ast.AnnotatedNode;
++import org.codehaus.groovy.ast.AnnotationNode;
+ import org.codehaus.groovy.ast.ClassNode;
+ import org.codehaus.groovy.ast.FieldNode;
+ import org.codehaus.groovy.ast.ImportNode;
+@@ -63,17 +65,31 @@ import io.github.classgraph.ScanResult;
+ import net.prominic.groovyls.compiler.ast.ASTNodeVisitor;
+ import net.prominic.groovyls.compiler.util.GroovyASTUtils;
+ import net.prominic.groovyls.compiler.util.GroovydocUtils;
++import net.prominic.groovyls.util.FileContentsTracker;
+ import net.prominic.groovyls.util.GroovyLanguageServerUtils;
++import net.prominic.lsp.utils.Positions;
++import net.prominic.lsp.utils.Ranges;
+ 
+ public class CompletionProvider {
++	private static final List<String> GROOVY_KEYWORDS = Arrays.asList("abstract", "as", "assert", "boolean", "break",
++			"byte", "case", "catch", "char", "class", "const", "continue", "def", "default", "do", "double", "else",
++			"enum", "extends", "false", "final", "finally", "float", "for", "goto", "if", "implements", "import", "in",
++			"instanceof", "int", "interface", "long", "native", "new", "null", "package", "permits", "private",
++			"protected", "public", "record", "return", "sealed", "short", "static", "strictfp", "super", "switch",
++			"synchronized", "this", "throw", "throws", "trait", "transient", "true", "try", "var", "void", "volatile",
++			"while", "yield");
++
+ 	private ASTNodeVisitor ast;
+ 	private ScanResult classGraphScanResult;
++	private FileContentsTracker fileContentsTracker;
+ 	private int maxItemCount = 1000;
+ 	private boolean isIncomplete = false;
+ 
+-	public CompletionProvider(ASTNodeVisitor ast, ScanResult classGraphScanResult) {
++	public CompletionProvider(ASTNodeVisitor ast, ScanResult classGraphScanResult,
++			FileContentsTracker fileContentsTracker) {
+ 		this.ast = ast;
+ 		this.classGraphScanResult = classGraphScanResult;
++		this.fileContentsTracker = fileContentsTracker;
+ 	}
+ 
+ 	public CompletableFuture<Either<List<CompletionItem>, CompletionList>> provideCompletion(
+@@ -85,15 +101,34 @@ public class CompletionProvider {
+ 		}
+ 		URI uri = URI.create(textDocument.getUri());
+ 		ASTNode offsetNode = ast.getNodeAtLineAndColumn(uri, position.getLine(), position.getCharacter());
+-		if (offsetNode == null) {
+-			return CompletableFuture.completedFuture(Either.forLeft(Collections.emptyList()));
+-		}
+-		ASTNode parentNode = ast.getParent(offsetNode);
++		String contents = fileContentsTracker != null ? fileContentsTracker.getContents(uri) : null;
+ 
+ 		isIncomplete = false;
+ 		List<CompletionItem> items = new ArrayList<>();
+ 
+-		if (offsetNode instanceof PropertyExpression) {
++		if (offsetNode == null) {
++			String annotationPrefix = getAnnotationPrefix(contents, position);
++			if (annotationPrefix != null) {
++				populateAnnotationItems(annotationPrefix, null, contents, items);
++			} else {
++				populateKeywordItems(uri, position, items);
++			}
++			if (isIncomplete) {
++				return CompletableFuture.completedFuture(Either.forRight(new CompletionList(true, items)));
++			}
++			return CompletableFuture.completedFuture(Either.forLeft(items));
++		}
++		ASTNode parentNode = ast.getParent(offsetNode);
++
++		boolean inMemberAccess = offsetNode instanceof PropertyExpression
++				|| parentNode instanceof PropertyExpression;
++		String annotationPrefix = getAnnotationPrefix(contents, position);
++		AnnotationNode annotationNode = getAnnotationAtPosition(offsetNode, position);
++		if (annotationNode != null) {
++			populateItemsFromAnnotationNode(offsetNode, annotationNode, position, contents, items);
++		} else if (annotationPrefix != null) {
++			populateAnnotationItems(annotationPrefix, offsetNode, contents, items);
++		} else if (offsetNode instanceof PropertyExpression) {
+ 			populateItemsFromPropertyExpression((PropertyExpression) offsetNode, position, items);
+ 		} else if (parentNode instanceof PropertyExpression) {
+ 			populateItemsFromPropertyExpression((PropertyExpression) parentNode, position, items);
+@@ -115,6 +150,11 @@ public class CompletionProvider {
+ 			populateItemsFromScope(offsetNode, "", items);
+ 		}
+ 
++		if (!inMemberAccess && annotationNode == null && annotationPrefix == null
++				&& !(offsetNode instanceof ImportNode) && !(parentNode instanceof ImportNode)) {
++			populateKeywordItems(uri, position, items);
++		}
++
+ 		if (isIncomplete) {
+ 			return CompletableFuture.completedFuture(Either.forRight(new CompletionList(true, items)));
+ 		}
+@@ -490,6 +530,254 @@ public class CompletionProvider {
+ 		items.addAll(classItems);
+ 	}
+ 
++	private void populateKeywordItems(URI uri, Position position, List<CompletionItem> items) {
++		if (fileContentsTracker == null) {
++			return;
++		}
++		String contents = fileContentsTracker.getContents(uri);
++		if (contents == null) {
++			return;
++		}
++		int offset = Positions.getOffset(contents, position);
++		if (offset < 0 || offset > contents.length()) {
++			return;
++		}
++		int start = offset;
++		while (start > 0 && Character.isJavaIdentifierPart(contents.charAt(start - 1))) {
++			start--;
++		}
++		if (start == offset) {
++			return;
++		}
++		char before = start > 0 ? contents.charAt(start - 1) : '\0';
++		if (before == '.' || before == '@' || before == '?') {
++			return;
++		}
++		int lineStart = contents.lastIndexOf('\n', start - 1) + 1;
++		String lineBefore = contents.substring(lineStart, start);
++		String trimmed = lineBefore.trim();
++		if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
++			return;
++		}
++		if (countChar(lineBefore, '"') % 2 != 0 || countChar(lineBefore, '\'') % 2 != 0) {
++			return;
++		}
++		String prefix = contents.substring(start, offset);
++		for (String keyword : GROOVY_KEYWORDS) {
++			if (!keyword.startsWith(prefix)) {
++				continue;
++			}
++			if (items.size() >= maxItemCount) {
++				isIncomplete = true;
++				break;
++			}
++			CompletionItem item = new CompletionItem();
++			item.setLabel(keyword);
++			item.setKind(CompletionItemKind.Keyword);
++			item.setSortText(keyword);
++			items.add(item);
++		}
++	}
++
++	private int countChar(String string, char target) {
++		int count = 0;
++		for (int i = 0; i < string.length(); i++) {
++			if (string.charAt(i) == target) {
++				count++;
++			}
++		}
++		return count;
++	}
++
++	private AnnotationNode getAnnotationAtPosition(ASTNode offsetNode, Position position) {
++		if (!(offsetNode instanceof AnnotatedNode)) {
++			return null;
++		}
++		AnnotatedNode annotatedNode = (AnnotatedNode) offsetNode;
++		for (AnnotationNode annotationNode : annotatedNode.getAnnotations()) {
++			Range range = GroovyLanguageServerUtils.astNodeToRange(annotationNode);
++			if (range != null && Ranges.contains(range, position)) {
++				return annotationNode;
++			}
++		}
++		return null;
++	}
++
++	private void populateItemsFromAnnotationNode(ASTNode offsetNode, AnnotationNode annotationNode, Position position,
++			String contents, List<CompletionItem> items) {
++		ClassNode annotationClassNode = annotationNode.getClassNode();
++		Range range = annotationClassNode != null ? GroovyLanguageServerUtils.astNodeToRange(annotationClassNode) : null;
++		if (range == null) {
++			range = GroovyLanguageServerUtils.astNodeToRange(annotationNode);
++		}
++		if (range == null) {
++			return;
++		}
++		String namePrefix = annotationClassNode != null
++				? getMemberName(annotationClassNode.getNameWithoutPackage(), range, position)
++				: "";
++		populateAnnotationItems(namePrefix, offsetNode, contents, items);
++	}
++
++	private void populateAnnotationItems(String namePrefix, ASTNode importContext, String contents,
++			List<CompletionItem> items) {
++		if (classGraphScanResult == null) {
++			return;
++		}
++		Range addImportRange;
++		String enclosingPackageName;
++		List<String> importNames;
++		if (contents != null) {
++			addImportRange = findAddImportRange(contents);
++			enclosingPackageName = findPackageName(contents);
++			importNames = findImportNames(contents);
++		} else if (importContext != null) {
++			addImportRange = GroovyASTUtils.findAddImportRange(importContext, ast);
++			ModuleNode enclosingModule = (ModuleNode) GroovyASTUtils.getEnclosingNodeOfType(importContext,
++					ModuleNode.class, ast);
++			enclosingPackageName = enclosingModule != null ? enclosingModule.getPackageName() : null;
++			importNames = enclosingModule != null
++					? enclosingModule.getImports().stream().map(importNode -> importNode.getClassName())
++							.collect(Collectors.toList())
++					: Collections.emptyList();
++		} else {
++			return;
++		}
++
++		List<ClassInfo> annotationClasses = classGraphScanResult.getAllClasses().stream()
++				.filter(ClassInfo::isAnnotation)
++				.sorted(Comparator.comparing(ClassInfo::getSimpleName))
++				.collect(Collectors.toList());
++
++		Set<String> existingNames = new HashSet<>();
++		for (ClassInfo classInfo : annotationClasses) {
++			String simpleName = classInfo.getSimpleName();
++			if (!simpleName.startsWith(namePrefix)) {
++				continue;
++			}
++			if (existingNames.size() >= maxItemCount) {
++				isIncomplete = true;
++				break;
++			}
++			String className = classInfo.getName();
++			if (!existingNames.add(className)) {
++				continue;
++			}
++			CompletionItem item = new CompletionItem();
++			item.setLabel(simpleName);
++			item.setDetail(classInfo.getPackageName());
++			item.setKind(CompletionItemKind.Interface);
++			item.setSortText(simpleName);
++			String packageName = classInfo.getPackageName();
++			if (packageName != null && !packageName.equals(enclosingPackageName)
++					&& !isImported(className, importNames)) {
++				List<TextEdit> additionalTextEdits = new ArrayList<>();
++				additionalTextEdits.add(createAddImportTextEdit(className, addImportRange));
++				item.setAdditionalTextEdits(additionalTextEdits);
++			}
++			items.add(item);
++		}
++	}
++
++	private boolean isImported(String className, List<String> importNames) {
++		for (String importName : importNames) {
++			if (importName.equals(className)) {
++				return true;
++			}
++			if (importName.endsWith(".*") && className.startsWith(importName.substring(0, importName.length() - 1))) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	private String findPackageName(String contents) {
++		for (String line : contents.split("\\n")) {
++			String trimmed = line.trim();
++			if (trimmed.startsWith("package ")) {
++				return trimmed.substring("package ".length()).replaceAll(";\\s*$", "").trim();
++			}
++		}
++		return null;
++	}
++
++	private List<String> findImportNames(String contents) {
++		List<String> importNames = new ArrayList<>();
++		for (String line : contents.split("\\n")) {
++			String trimmed = line.trim();
++			if (!trimmed.startsWith("import ")) {
++				continue;
++			}
++			String importName = trimmed.substring("import ".length()).trim();
++			if (importName.startsWith("static ")) {
++				importName = importName.substring("static ".length()).trim();
++			}
++			int asIndex = importName.indexOf(" as ");
++			if (asIndex >= 0) {
++				importName = importName.substring(0, asIndex).trim();
++			}
++			importName = importName.replaceAll(";\\s*$", "").trim();
++			if (!importName.isEmpty()) {
++				importNames.add(importName);
++			}
++		}
++		return importNames;
++	}
++
++	private Range findAddImportRange(String contents) {
++		int packageLine = -1;
++		int lastImportLine = -1;
++		String[] lines = contents.split("\\n", -1);
++		for (int i = 0; i < lines.length; i++) {
++			String trimmed = lines[i].trim();
++			if (trimmed.startsWith("package ")) {
++				packageLine = i;
++			} else if (trimmed.startsWith("import ")) {
++				lastImportLine = i;
++			}
++		}
++		int targetLine = lastImportLine >= 0 ? lastImportLine + 1 : (packageLine >= 0 ? packageLine + 1 : 0);
++		Position position = new Position(targetLine, 0);
++		return new Range(position, position);
++	}
++
++	private String getAnnotationPrefix(String contents, Position position) {
++		if (contents == null) {
++			return null;
++		}
++		int offset = Positions.getOffset(contents, position);
++		if (offset < 0 || offset > contents.length()) {
++			return null;
++		}
++		int start = offset;
++		while (start > 0 && Character.isJavaIdentifierPart(contents.charAt(start - 1))) {
++			start--;
++		}
++		if (start == 0 || contents.charAt(start - 1) != '@') {
++			return null;
++		}
++		if (start >= 2) {
++			char beforeAt = contents.charAt(start - 2);
++			if (beforeAt == '.' || beforeAt == '?' || Character.isJavaIdentifierPart(beforeAt)) {
++				return null;
++			}
++		}
++		if (isInStringOrComment(contents, start - 1)) {
++			return null;
++		}
++		return contents.substring(start, offset);
++	}
++
++	private boolean isInStringOrComment(String contents, int offset) {
++		int lineStart = contents.lastIndexOf('\n', offset - 1) + 1;
++		String lineBefore = contents.substring(lineStart, Math.min(offset, contents.length()));
++		String trimmed = lineBefore.trim();
++		if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
++			return true;
++		}
++		return countChar(lineBefore, '"') % 2 != 0 || countChar(lineBefore, '\'') % 2 != 0;
++	}
++
+ 	private String getMemberName(String memberName, Range range, Position position) {
+ 		if (position.getLine() == range.getStart().getLine()
+ 				&& position.getCharacter() > range.getStart().getCharacter()) {
