@@ -6,12 +6,18 @@ local sql_ft = { sql = true, mysql = true, plsql = true }
 local sql_source_priority = { dadbod = 1, lsp = 2, path = 3, buffer = 4, snippets = 5 }
 return {
   {
+    "linrongbin16/gitlinker.nvim",
+    cmd = "GitLink",
+    opts = {},
+    keys = {
+      { "<leader>gl", "<cmd>GitLink!<cr>", mode = { "n", "v" }, desc = "Open git link in browser" },
+    },
+  },
+  {
     "pwntester/octo.nvim",
     cmd = "Octo",
     opts = {
-      -- or "fzf-lua" or "snacks" or "default"
       picker = "telescope",
-      -- bare Octo command opens picker of commands
       enable_builtin = true,
     },
     keys = {
