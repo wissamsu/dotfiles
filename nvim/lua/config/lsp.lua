@@ -1758,6 +1758,9 @@ vim.lsp.config('jdtls', {
       eclipse = {
         downloadSources = false,
       },
+      completion = {
+        filteredTypes = { "java.awt.*", "com.sun.*", "jdk.*", "sun.*" },
+      },
       maven = {
         downloadSources = false,
       },

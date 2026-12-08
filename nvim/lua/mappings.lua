@@ -366,3 +366,9 @@ vim.keymap.set('n', 'n', function()
   end
 end, { desc = 'Next search match, or matching pair if none' })
 vim.keymap.set('n', '<leader>gi', '<cmd>GHWorkflow<cr>', { desc = 'GitHub Actions: new workflow from template' })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "qf",
+  callback = function(event)
+    vim.keymap.set("n", "q", "<cmd>cclose<cr>", { buffer = event.buf, nowait = true, desc = "Close quickfix" })
+  end,
+})
