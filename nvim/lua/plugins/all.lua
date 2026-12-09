@@ -1869,7 +1869,6 @@ return {
     config = function()
       local java_adapter = require("neotest-java")({
 
-
       })
       local original_is_test_file = java_adapter.is_test_file
       java_adapter.is_test_file = function(file_path)
@@ -1877,6 +1876,11 @@ return {
           return false
         end
         return original_is_test_file(file_path)
+      end
+
+      local ok_cov, java_coverage = pcall(require, "config.test.java-coverage")
+      if ok_cov then
+        java_coverage.setup(java_adapter)
       end
 
       local adapters = { java_adapter }
@@ -1891,6 +1895,44 @@ return {
       require("neotest").setup({
         adapters = adapters,
       })
+    end,
+  },
+  {
+    "andythigpen/nvim-coverage",
+    dependencies = { "nvim-lua/plenary.nvim" },
+    cmd = {
+      "Coverage",
+      "CoverageLoad",
+      "CoverageShow",
+      "CoverageHide",
+      "CoverageToggle",
+      "CoverageClear",
+      "CoverageSummary",
+      "JavaCoverageStatus",
+      "JavaCoverageMethods",
+    },
+    keys = {
+      { "<leader>tv", function() require("config.test.java-coverage").toggle() end, desc = "Test: toggle coverage" },
+      { "<leader>tm", function() require("config.test.java-coverage").methods() end, desc = "Test: coverage per method" },
+      { "<leader>tC", function() require("config.test.java-coverage").command() end, desc = "Test: coverage summary" },
+    },
+    config = function()
+      local ok, jc = pcall(require, "config.test.java-coverage")
+      if ok then
+        jc.setup_plugin()
+      else
+        require("coverage").setup({
+          auto_reload = false,
+          summary = {
+            window = {
+              winblend = 0,
+            },
+          },
+          highlights = {
+            summary_normal = { link = "Normal" },
+          },
+        })
+      end
     end,
   },
   {
