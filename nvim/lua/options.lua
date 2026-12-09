@@ -388,7 +388,7 @@ vim.schedule(function()
       end,
     },
     float = { source = true, header = '' },
-    update_in_insert = true,
+    update_in_insert = false,
   })
 end)
 
@@ -573,25 +573,39 @@ local function close_imports(buf)
 end
 
 local import_counts, import_pending = {}, {}
-vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'InsertLeave' }, {
+
+local function check_imports(buf, leaving_insert)
+  if not import_filetypes[vim.bo[buf].filetype] then return end
+
+  local n = 0
+  for _, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
+    if l:match('^import%s') then n = n + 1 end
+  end
+
+  if import_counts[buf] ~= n then
+    import_counts[buf] = n
+    import_pending[buf] = true
+    vim.schedule(function() close_imports(buf) end)
+  end
+
+  if leaving_insert and import_pending[buf] then
+    import_pending[buf] = nil
+    vim.schedule(function() close_imports(buf) end)
+  end
+end
+
+vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave' }, {
   callback = function(a)
-    local buf = a.buf
-    if not import_filetypes[vim.bo[buf].filetype] then return end
+    check_imports(a.buf, a.event == 'InsertLeave')
+  end,
+})
 
-    local n = 0
-    for _, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
-      if l:match('^import%s') then n = n + 1 end
-    end
-
-    if import_counts[buf] ~= n then
-      import_counts[buf] = n
-      import_pending[buf] = true
-      vim.schedule(function() close_imports(buf) end)
-    end
-
-    if a.event == 'InsertLeave' and import_pending[buf] then
-      import_pending[buf] = nil
-      vim.schedule(function() close_imports(buf) end)
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'BlinkCmpMenuClose',
+  callback = function()
+    local buf = vim.api.nvim_get_current_buf()
+    if vim.bo[buf].buftype == '' then
+      check_imports(buf, false)
     end
   end,
 })

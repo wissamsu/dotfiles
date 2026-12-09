@@ -1685,7 +1685,7 @@ local jdtls_lombok = vim.fn.stdpath('data') .. '/mason/packages/jdtls/lombok.jar
 
 local jdtls_jvm_args = {
   '-Xms512m',
-  '-Xmx4G',
+  '-Xmx2G',
   '-XX:+UseParallelGC',
   '-XX:GCTimeRatio=4',
   '-XX:AdaptiveSizePolicyWeight=90',
@@ -2379,10 +2379,10 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
-vim.api.nvim_create_autocmd({ 'BufWritePost', 'InsertLeave' }, {
+vim.api.nvim_create_autocmd('BufWritePost', {
   group = vim.api.nvim_create_augroup('EolCodeLensRefresh', { clear = true }),
   callback = function(args)
-    if args.event == 'BufWritePost' and not vim.b[args.buf]._save_had_changes then return end
+    if not vim.b[args.buf]._save_had_changes then return end
     schedule_codelens(args.buf)
   end,
 })
