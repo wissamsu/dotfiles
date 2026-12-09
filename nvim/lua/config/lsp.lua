@@ -1767,7 +1767,7 @@ vim.lsp.config('jdtls', {
       autobuild = {
         enabled = true,
       },
-      maxConcurrentBuilds = 2,
+      maxConcurrentBuilds = 1,
       import = {
         generatesMetadataFilesAtProjectRoot = false,
       },
