@@ -1648,7 +1648,24 @@ return {
       { "<leader>ls", "<cmd>Leet submit<cr>", desc = "Submit LeetCode solution" },
     },
     config = function()
-      require("leetcode").setup { lang = "java", image_support = true, }
+      local function unpin_windows()
+        vim.defer_fn(function()
+          for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+            if vim.api.nvim_win_is_valid(win) then
+              vim.wo[win].winfixbuf = false
+            end
+          end
+        end, 100)
+      end
+
+      require("leetcode").setup {
+        lang = "java",
+        image_support = true,
+        hooks = {
+          ["enter"] = { unpin_windows },
+          ["question_enter"] = { unpin_windows },
+        },
+      }
     end,
   },
   {
@@ -1912,7 +1929,7 @@ return {
       "JavaCoverageMethods",
     },
     keys = {
-      { "<leader>tv", function() require("config.test.java-coverage").toggle() end, desc = "Test: toggle coverage" },
+      { "<leader>tv", function() require("config.test.java-coverage").toggle() end,  desc = "Test: toggle coverage" },
       { "<leader>tm", function() require("config.test.java-coverage").methods() end, desc = "Test: coverage per method" },
       { "<leader>tC", function() require("config.test.java-coverage").command() end, desc = "Test: coverage summary" },
     },
