@@ -1885,7 +1885,7 @@ return {
     },
     config = function()
       local java_adapter = require("neotest-java")({
-
+        jvm_args = { "-Dspring.config.additional-location=" },
       })
       local original_is_test_file = java_adapter.is_test_file
       java_adapter.is_test_file = function(file_path)
