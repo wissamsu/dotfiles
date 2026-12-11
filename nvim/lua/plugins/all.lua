@@ -1878,7 +1878,7 @@ return {
       { "<leader>tf", function() require("neotest").run.run(vim.fn.expand("%")) end,   desc = "Test: file" },
       { "<leader>tl", function() require("neotest").run.run_last() end,                desc = "Test: last" },
       { "<leader>td", function() require("neotest").run.run({ strategy = "dap" }) end, desc = "Test: debug nearest" },
-      { "<leader>ts", function() require("neotest").summary.toggle() end,              desc = "Test: summary" },
+      { "<leader>ts", function() require("neotest").summary.toggle({ enter = true }) end, desc = "Test: summary" },
       { "<leader>to", function() require("neotest").output.open({ enter = true }) end, desc = "Test: output" },
       { "<leader>tO", function() require("neotest").output_panel.toggle() end,         desc = "Test: output panel" },
       { "<leader>tx", function() require("neotest").run.stop() end,                    desc = "Test: stop" },
