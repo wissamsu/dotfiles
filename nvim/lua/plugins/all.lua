@@ -2356,8 +2356,10 @@ return {
   --   end,
   -- },
   {
-    "DevDad-Main/spring-tools.nvim",
+    dir = vim.fn.stdpath("config") .. "/vendor/spring-tools.nvim",
+    name = "spring-tools.nvim",
     opts = {
+      workspace_filter = true,
     },
     config = function(_, opts)
       require("spring-tools").setup(opts)
