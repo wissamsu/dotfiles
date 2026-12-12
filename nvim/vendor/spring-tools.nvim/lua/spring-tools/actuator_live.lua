@@ -16,10 +16,20 @@ function M.base_url(root, port, profile)
   if base and base ~= "" then
     return (base:gsub("/+$", "")), true
   end
-  port = port or require("spring-tools.ports").get_http_port(root) or "8080"
+  local ports = require("spring-tools.ports")
+  port = port or ports.get_http_port(root) or "8080"
   -- management.server.port differs from server.port in some apps; ports module
   -- already prefers server.port, fall back to management port there.
-  return "http://localhost:" .. tostring(port), false
+  local base = "http://localhost:" .. tostring(port)
+  -- server.servlet.context-path prefixes every endpoint incl. actuator
+  -- (only when actuator shares server.port; a distinct management port
+  -- serves actuator at its root).
+  local ctx = ports.read_property(root, "server.servlet.context-path")
+  local mgmt = ports.read_property(root, "management.server.port")
+  if ctx and ctx ~= "" and (not mgmt or tostring(mgmt) == tostring(port)) then
+    base = base .. (ctx:gsub("/+$", ""))
+  end
+  return base, false
 end
 
 local function parse_predicate(predicate)

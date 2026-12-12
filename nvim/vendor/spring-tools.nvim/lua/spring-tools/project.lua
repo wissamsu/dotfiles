@@ -273,10 +273,21 @@ function M.detect_projects(start_path)
 
   if not M.active_project_root then
     local cwd = vim.fn.getcwd()
+    -- Exact cwd match must win over descendants: projects are name-sorted,
+    -- so a descendant (e.g. api-gateway under an aggregator root) would
+    -- otherwise be picked when opening nvim at the workspace root itself.
     for _, proj in ipairs(M.projects) do
-      if not proj.is_virtual and (proj.root == cwd or proj.root:find(cwd .. "/", 1, true) == 1) then
+      if not proj.is_virtual and proj.root == cwd then
         M.active_project_root = proj.root
         break
+      end
+    end
+    if not M.active_project_root then
+      for _, proj in ipairs(M.projects) do
+        if not proj.is_virtual and proj.root:find(cwd .. "/", 1, true) == 1 then
+          M.active_project_root = proj.root
+          break
+        end
       end
     end
     if not M.active_project_root and #M.projects > 0 then

@@ -91,7 +91,9 @@ local function scan_file(file, lines)
       for _, a in ipairs(pending_anns) do
         if a.name == "Table" then
           local block = table.concat(lines, "\n", math.max(1, pending_line), i)
-          table_name = block:match("@Table%([^)]*name%s*=%s*\"([^\"]+)\"")
+          -- Anchor to just after "@Table(": a loose match would land on a
+          -- nested @Index(name=...) inside indexes={...} instead.
+          table_name = block:match("@Table%(%s*name%s*=%s*\"([^\"]+)\"")
             or block:match("@Table%(%s*\"([^\"]+)\"")
         end
       end
@@ -191,22 +193,94 @@ local function find_migrations(root)
   return out
 end
 
-function M.build_index(root)
-  root = root or utils.find_project_root(vim.fn.getcwd())
-  M.entities, M.repositories, M.migrations = {}, {}, {}
-  if not root then return M end
+local function scan_root(root)
+  local entities, repositories = {}, {}
   for _, file in ipairs(utils.find_java_files(root)) do
     local ok, lines = pcall(vim.fn.readfile, file)
     if ok and lines then
       local ents, repos = scan_file(file, lines)
-      for _, e in ipairs(ents) do M.entities[#M.entities + 1] = e end
-      for _, r in ipairs(repos) do M.repositories[#M.repositories + 1] = r end
+      for _, e in ipairs(ents) do entities[#entities + 1] = e end
+      for _, r in ipairs(repos) do repositories[#repositories + 1] = r end
     end
   end
-  M.migrations = find_migrations(root)
-  table.sort(M.entities, function(a, b) return a.name < b.name end)
-  table.sort(M.repositories, function(a, b) return a.name < b.name end)
+  table.sort(entities, function(a, b) return a.name < b.name end)
+  table.sort(repositories, function(a, b) return a.name < b.name end)
+  return { entities = entities, repositories = repositories, migrations = find_migrations(root) }
+end
+
+function M.build_index(root)
+  root = root or utils.find_project_root(vim.fn.getcwd())
+  M.entities, M.repositories, M.migrations = {}, {}, {}
+  if not root then return M end
+  local scanned = scan_root(root)
+  M.entities, M.repositories, M.migrations = scanned.entities, scanned.repositories, scanned.migrations
   return M
+end
+
+local function owner_for(file, roots)
+  local best = nil
+  for _, info in ipairs(roots) do
+    local r = info.root
+    if file == r or file:sub(1, #r + 1) == r .. "/" then
+      if not best or #r > #best.root then best = info end
+    end
+  end
+  return best
+end
+
+--- Project roots to scan for workspace-wide views: every non-virtual
+--- workspace project in multi-project mode (opened from an aggregator /
+--- microservices root), otherwise just the active project.
+function M.workspace_roots()
+  if project_mod.is_multi_project() then
+    local roots = {}
+    for _, proj in ipairs(project_mod.get_workspace_projects()) do
+      if not proj.is_virtual then roots[#roots + 1] = { root = proj.root, name = proj.name } end
+    end
+    if #roots > 0 then return roots end
+  end
+  local proj = project_mod.get_active_project()
+  local root = (proj and proj.root) or vim.fn.getcwd()
+  return { { root = root, name = vim.fn.fnamemodify(root, ":t") } }
+end
+
+--- Scan all workspace roots into M.entities/repositories/migrations,
+--- deduped (an aggregator parent root recursively sees child files, so
+--- each entry is attributed to its longest matching project root) and
+--- annotated with project_root/project_name. Returns per-project groups:
+--- { [root] = { root=, name=, entities=, repositories=, migrations= } }.
+function M.build_workspace_index(roots)
+  roots = roots or M.workspace_roots()
+  M.entities, M.repositories, M.migrations = {}, {}, {}
+  local groups, seen = {}, {}
+  for _, info in ipairs(roots) do
+    groups[info.root] = { root = info.root, name = info.name, entities = {}, repositories = {}, migrations = {} }
+  end
+  local lists = { entities = M.entities, repositories = M.repositories, migrations = M.migrations }
+  for _, info in ipairs(roots) do
+    local scanned = scan_root(info.root)
+    for kind, list in pairs(lists) do
+      for _, e in ipairs(scanned[kind]) do
+        local key = kind .. "|" .. e.file .. "|" .. tostring(e.line) .. "|" .. tostring(e.name)
+        if not seen[key] then
+          seen[key] = true
+          local owner = owner_for(e.file, roots) or info
+          e.project_root, e.project_name = owner.root, owner.name
+          list[#list + 1] = e
+          local g = groups[owner.root]
+          g[kind][#g[kind] + 1] = e
+        end
+      end
+    end
+  end
+  local by_name = function(a, b) return a.name < b.name end
+  table.sort(M.entities, by_name)
+  table.sort(M.repositories, by_name)
+  for _, g in pairs(groups) do
+    table.sort(g.entities, by_name)
+    table.sort(g.repositories, by_name)
+  end
+  return groups
 end
 
 local function root()
@@ -343,16 +417,19 @@ function M.apply_trace_highlights(buf, lines)
 end
 
 function M.pick()
-  M.build_index(root())
+  local roots = M.workspace_roots()
+  local multi = #roots > 1
+  if multi then M.build_workspace_index(roots) else M.build_index(root()) end
   local items = {}
+  local function prefix(e) return (multi and e.project_name) and ("[" .. e.project_name .. "] ") or "" end
   for _, e in ipairs(M.entities) do
-    items[#items + 1] = { kind = "entity", value = e, display = "Entity  " .. e.name .. (e.table and ("  [" .. e.table .. "]") or ""), ordinal = e.name }
+    items[#items + 1] = { kind = "entity", value = e, display = prefix(e) .. "Entity  " .. e.name .. (e.table and ("  [" .. e.table .. "]") or ""), ordinal = e.name }
   end
   for _, r in ipairs(M.repositories) do
-    items[#items + 1] = { kind = "repo", value = r, display = "Repo    " .. r.name .. (r.entity and ("  -> " .. r.entity) or ""), ordinal = r.name }
+    items[#items + 1] = { kind = "repo", value = r, display = prefix(r) .. "Repo    " .. r.name .. (r.entity and ("  -> " .. r.entity) or ""), ordinal = r.name }
   end
   for _, m in ipairs(M.migrations) do
-    items[#items + 1] = { kind = "migration", value = m, display = "Migration (" .. m.kind .. ") " .. m.name, ordinal = m.name }
+    items[#items + 1] = { kind = "migration", value = m, display = prefix(m) .. "Migration (" .. m.kind .. ") " .. m.name, ordinal = m.name }
   end
   if #items == 0 then utils.notify("No entities, repositories or migrations found", vim.log.levels.INFO); return end
   utils.pick(items, {
@@ -360,7 +437,7 @@ function M.pick()
     entry_maker = function(it) return { value = it, display = it.display, ordinal = it.ordinal } end,
   }, function(it)
     if it.kind == "entity" then
-      local lines = M.trace(it.value.name)
+      local lines = M.trace(it.value.name, { root = it.value.project_root })
       local ui = require("spring-tools.ui")
       local buf, win = ui.create_float_win({ width = 100, height = math.min(#lines + 4, 40), title = " " .. it.value.name .. " " })
       ui.set_lines(buf, lines)

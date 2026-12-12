@@ -173,6 +173,28 @@ if ok_per then
   local trace = persistence.trace("Product", { root = fixtures .. "/java" })
   local trace_text = table.concat(trace, "\n")
   check("persistence trace lists repo", trace_text:find("ProductRepository") ~= nil, trace_text)
+
+  -- Workspace index: aggregator parent + child service, opened from root.
+  -- Parent scan recurses into the child; entries must be deduped and
+  -- attributed to the child (longest matching root), not double-counted.
+  local tmp = vim.fn.tempname()
+  local child = tmp .. "/svc-a"
+  vim.fn.mkdir(child .. "/src/main/java/com/example", "p")
+  vim.fn.writefile({ "<project></project>" }, tmp .. "/pom.xml")
+  vim.fn.writefile({ "<project></project>" }, child .. "/pom.xml")
+  vim.fn.writefile({
+    "package com.example;", "", "import jakarta.persistence.Entity;", "",
+    "@Entity", "public class Widget {", "  @jakarta.persistence.Id private Long id;", "}",
+  }, child .. "/src/main/java/com/example/Widget.java")
+  local groups = persistence.build_workspace_index({
+    { root = tmp, name = "root" }, { root = child, name = "svc-a" },
+  })
+  check("persistence workspace dedupes parent/child", #persistence.entities == 1, #persistence.entities)
+  check("persistence workspace owner is child",
+    persistence.entities[1] ~= nil and persistence.entities[1].project_root == child
+      and groups[child] ~= nil and #groups[child].entities == 1
+      and groups[tmp] ~= nil and #groups[tmp].entities == 0,
+    vim.inspect(persistence.entities[1]))
 end
 
 -- Bean graph export (pure builders on a synthetic index)
@@ -349,6 +371,47 @@ if ok_al2 then
   check("actuator mask", al2._mask("api.token", "xyz") == "******")
   local ok_av, aview = pcall(require, "spring-tools.ui.views.actuator")
   check("actuator view loads + sparkline", ok_av and aview._metric_sparkline({ 0, 5, 10 }):find("▁") ~= nil)
+end
+
+-- Actuator: context-path in base URL + multi-project grouping from a root
+local ok_al3, al3 = pcall(require, "spring-tools.actuator_live")
+if ok_al3 then
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp .. "/src/main/resources", "p")
+  vim.fn.writefile({ "server:", "  port: 18081", "  servlet:", "    context-path: /api/svc" },
+    tmp .. "/src/main/resources/application.yaml")
+  local base = al3.base_url(tmp)
+  check("actuator base_url includes context-path", base == "http://localhost:18081/api/svc", base)
+
+  local ok_av2, aview2 = pcall(require, "spring-tools.ui.views.actuator")
+  local proj_mod = require("spring-tools.project")
+  local saved_projects, saved_ws, saved_active = proj_mod.projects, proj_mod.workspace_root, proj_mod.active_project_root
+  local root_a, root_b = tmp .. "-a", tmp .. "-b"
+  proj_mod.projects = {
+    { name = "svc-a", root = root_a, is_top_level = true },
+    { name = "svc-b", root = root_b, is_top_level = true },
+  }
+  proj_mod.workspace_root = tmp
+  proj_mod.active_project_root = root_a
+  require("spring-tools.config").options.workspace_filter = false
+  aview2._by_root = {
+    [root_a] = { root = root_a, name = "svc-a", data = { health = { status = "UP", components = { { name = "db", status = "UP" } } } }, errors = {} },
+    [root_b] = { root = root_b, name = "svc-b", data = { health = { status = "DOWN", components = { { name = "mongo", status = "DOWN" } } } }, errors = {} },
+  }
+  aview2._fetched = true
+  aview2:fold_all(true)
+  local ok_load, load_err = pcall(function() aview2:load_items() end)
+  local headers, health_items = 0, 0
+  for _, it in ipairs(aview2.items) do
+    if it.type == "project_header" then headers = headers + 1 end
+    if it.type == "health" and it.project_root then health_items = health_items + 1 end
+  end
+  check("actuator multi: loads from workspace root", ok_load, load_err)
+  check("actuator multi: one header per service", headers == 2, headers)
+  check("actuator multi: health items carry project_root", health_items == 2, health_items)
+  proj_mod.projects, proj_mod.workspace_root, proj_mod.active_project_root =
+    saved_projects, saved_ws, saved_active
+  aview2._by_root, aview2._fetched, aview2.items = nil, nil, {}
 end
 
 -- Doctor + debug config builders (no side effects)
