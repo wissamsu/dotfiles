@@ -7,7 +7,9 @@ M.buf = nil
 M.win = nil
 M.view = "dashboard"
 M.items = {}
+M.item_rows = {}
 M.selected = 1
+M.selected_row = nil
 M.views = {}
 M.ns = vim.api.nvim_create_namespace("spring_tools_sidebar")
 
@@ -98,6 +100,33 @@ function M.open()
 
   M.setup_keymaps()
   M.refresh()
+
+  -- Sync the selection with the real cursor so native motions (gg, G, mouse,
+  -- arrows) and the custom j/k navigation always agree.
+  local group = vim.api.nvim_create_augroup("SpringToolsSidebarCursor", { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = group,
+    buffer = M.buf,
+    callback = function()
+      if not win_is_valid() or vim.api.nvim_win_get_buf(M.win) ~= M.buf then return end
+      local row = vim.api.nvim_win_get_cursor(M.win)[1]
+      local idx = M.item_at_row(row)
+      if idx and (idx ~= M.selected or row ~= M.selected_row) then
+        M.selected = idx
+        M.render()
+      end
+    end,
+  })
+end
+
+function M.item_at_row(row)
+  local rows = M.item_rows
+  if not rows or #rows == 0 then return nil end
+  if row < rows[1].first then return rows[1].idx end
+  for _, r in ipairs(rows) do
+    if row <= r.last then return r.idx end
+  end
+  return rows[#rows].idx
 end
 
 function M.close()
@@ -155,12 +184,21 @@ function M.render()
     table.insert(lines, M.render_line(l))
   end
 
+  local selected_row = nil
+  M.item_rows = {}
   for idx, item in ipairs(M.items) do
     local is_sel = idx == M.selected
+    local start_row = #lines + 1
+    if is_sel then selected_row = start_row end
     local rendered = view:render_item(item, is_sel, idx)
     for _, l in ipairs(rendered) do
       table.insert(lines, M.render_line(l, is_sel))
     end
+    M.item_rows[#M.item_rows + 1] = {
+      first = start_row,
+      last = math.max(#lines, start_row),
+      idx = idx,
+    }
   end
 
   -- Build flat text lines
@@ -196,6 +234,21 @@ function M.render()
       end
     elseif l.hl then
       vim.api.nvim_buf_add_highlight(M.buf, M.ns, l.hl, idx - 1, 0, -1)
+    end
+  end
+
+  -- Keep the real cursor on the selected item so the window scrolls as the
+  -- selection moves (nvim_win_set_cursor scrolls to reveal the cursor).
+  M.selected_row = selected_row
+  if selected_row and win_is_valid() and vim.api.nvim_win_get_buf(M.win) == M.buf then
+    local max_row = vim.api.nvim_buf_line_count(M.buf)
+    if selected_row > max_row then
+      selected_row = max_row
+      M.selected_row = max_row
+    end
+    local ok, cur = pcall(vim.api.nvim_win_get_cursor, M.win)
+    if ok and cur[1] ~= selected_row then
+      pcall(vim.api.nvim_win_set_cursor, M.win, { selected_row, 0 })
     end
   end
 end
