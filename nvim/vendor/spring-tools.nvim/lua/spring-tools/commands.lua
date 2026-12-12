@@ -118,6 +118,93 @@ function M.setup()
   vim.api.nvim_create_user_command("SpringCommands", function()
     require("spring-tools.command_history").open()
   end, { desc = "Browse, re-run, and manage saved custom commands" })
+  vim.api.nvim_create_user_command("SpringEvents", function()
+    M.open_sidebar("events")
+  end, { desc = "Open scheduled tasks, messaging listeners, and event listeners" })
+  vim.api.nvim_create_user_command("SpringFavorites", function()
+    require("spring-tools.favorites").pick()
+  end, { desc = "Browse favorite sidebar items" })
+  vim.api.nvim_create_user_command("SpringRecent", function()
+    require("spring-tools.favorites").pick_recents()
+  end, { desc = "Browse recently visited sidebar items" })
+  vim.api.nvim_create_user_command("SpringRequests", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.requests").pick(root)
+  end, { desc = "Browse saved HTTP requests" })
+  vim.api.nvim_create_user_command("SpringProfiles", function()
+    require("spring-tools.profiles").pick()
+  end, { desc = "Manage Spring profiles" })
+  vim.api.nvim_create_user_command("SpringConfigMetadata", function()
+    require("spring-tools.config_metadata").pick()
+  end, { desc = "Browse Spring configuration metadata" })
+  vim.api.nvim_create_user_command("SpringBeanCycles", function()
+    local beans = require("spring-tools.beans")
+    local root = utils.find_project_root(vim.fn.getcwd()) or vim.fn.getcwd()
+    beans.build_index(root)
+    local cycles = beans.find_cycles()
+    if #cycles == 0 then utils.notify("No bean dependency cycles detected", vim.log.levels.INFO); return end
+    utils.pick(cycles, { prompt_title = " Bean Dependency Cycles ", entry_maker = function(c)
+      return { value = c, display = table.concat(c, " -> "), ordinal = table.concat(c, " ") } end
+    }, function(c)
+      local b = nil
+      for _, bean in ipairs(beans.beans) do if bean.name == c[1] then b = bean; break end end
+      if b then sidebar.open_in_main(b.file, b.line) end
+    end)
+  end, { desc = "Show bean dependency cycles" })
+  vim.api.nvim_create_user_command("SpringUnusedBeans", function()
+    local beans = require("spring-tools.beans")
+    local root = utils.find_project_root(vim.fn.getcwd()) or vim.fn.getcwd()
+    beans.build_index(root)
+    local unused = beans.find_unused()
+    if #unused == 0 then utils.notify("No unused beans detected", vim.log.levels.INFO); return end
+    utils.pick(unused, { prompt_title = " Possibly Unused Beans ", entry_maker = function(b)
+      return { value = b, display = b.name .. "  (" .. b.type .. ")", ordinal = b.name } end
+    }, function(b) sidebar.open_in_main(b.file, b.line) end)
+  end, { desc = "Show possibly unused beans" })
+  vim.api.nvim_create_user_command("SpringLiveSync", function()
+    require("spring-tools.ui.views.endpoints").live_sync()
+  end, { desc = "Sync runtime actuator mappings" })
+  vim.api.nvim_create_user_command("SpringGrpcReflect", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local port = require("spring-tools.ports").get_grpc_port(root) or "9090"
+    require("spring-tools.runtime").reflect_grpc(port, function(list, err)
+      if not list then utils.notify(err or "reflection failed", vim.log.levels.WARN); return end
+      local em = require("spring-tools.endpoints"); em.runtime_grpc = list
+      utils.notify("Reflected " .. #list .. " gRPC methods")
+      if sidebar.win then sidebar.refresh() end
+    end)
+  end, { desc = "Discover gRPC services via reflection (grpcurl)" })
+  vim.api.nvim_create_user_command("SpringGraphqlIntrospect", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local port = require("spring-tools.ports").get_http_port(root) or "8080"
+    local path = require("spring-tools.ports").get_graphql_path(root) or "/graphql"
+    require("spring-tools.runtime").introspect_graphql(port, path, function(list, err)
+      if not list then utils.notify(err or "introspection failed", vim.log.levels.WARN); return end
+      local em = require("spring-tools.endpoints"); em.runtime_graphql = list
+      utils.notify("Introspected " .. #list .. " GraphQL operations")
+      if sidebar.win then sidebar.refresh() end
+    end)
+  end, { desc = "Discover GraphQL operations via introspection" })
+  vim.api.nvim_create_user_command("SpringRuntimeHealth", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local port = require("spring-tools.ports").get_http_port(root) or "8080"
+    require("spring-tools.actuator_live").health(root, port, function(status, details)
+      if not status then utils.notify(details or "unreachable", vim.log.levels.WARN); return end
+      utils.notify("Health: " .. status .. (#details > 0 and (" (" .. table.concat(details, ", ") .. ")") or ""))
+    end)
+  end, { desc = "Check live Actuator health" })
+  vim.api.nvim_create_user_command("SpringOpenApi", function(opts)
+    require("spring-tools.openapi").open(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Open springdoc OpenAPI UI / docs (optional URL)" })
+  vim.api.nvim_create_user_command("SpringScaffold", function(opts)
+    require("spring-tools.scaffold").scaffold(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Scaffold a Spring component (controller/service/repository/...)" })
+  vim.api.nvim_create_user_command("SpringRerunFailed", function()
+    require("spring-tools.tests").rerun_failed()
+  end, { desc = "Re-run failed tests from the last run" })
+  vim.api.nvim_create_user_command("SpringCoverage", function()
+    require("spring-tools.tests").run_coverage()
+  end, { desc = "Run tests with coverage (JaCoCo)" })
 end
 
 function M.open_sidebar(view)
@@ -161,7 +248,7 @@ function M.setup_autocommands()
   local group = vim.api.nvim_create_augroup("SpringTools", { clear = true })
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = group,
-    pattern = { "*.java", "pom.xml", "build.gradle", "build.gradle.kts" },
+    pattern = { "*.java", "*.kt", "*.kts", "pom.xml", "build.gradle", "build.gradle.kts" },
     callback = function()
       if require("spring-tools.config").options.auto_refresh then
         require("spring-tools.utils").mark_dirty()
@@ -170,6 +257,7 @@ function M.setup_autocommands()
       require("spring-tools.ui.views.dashboard").auto_restart(vim.fn.expand("<afile>:p"))
     end,
   })
+  pcall(function() require("spring-tools.config_metadata").setup_autocommands() end)
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = function()
@@ -181,8 +269,9 @@ end
 function M.run_current_test(type)
   local buf = vim.api.nvim_get_current_buf()
   local file = vim.api.nvim_buf_get_name(buf)
-  if not file:match("%.java$") then
-    utils.notify("Not a Java file", vim.log.levels.WARN)
+  local is_kt = file:match("%.kts?$") ~= nil
+  if not file:match("%.java$") and not is_kt then
+    utils.notify("Not a Java/Kotlin file", vim.log.levels.WARN)
     return
   end
 
@@ -190,7 +279,7 @@ function M.run_current_test(type)
   local content = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local proj_mod = require("spring-tools.project")
 
-  local parsed = jp.parse_lines(content)
+  local parsed = jp.parse_lines(content, is_kt and "kotlin" or "java")
   if not parsed then
     utils.notify("Could not parse Java file", vim.log.levels.WARN)
     return
@@ -237,7 +326,7 @@ function M.run_current_test(type)
 
   output.open()
   local tests_view = require("spring-tools.ui.views.tests")
-  tests_view.run_test(cmd)
+  tests_view.run_test(cmd, proj.root)
 end
 
 return M

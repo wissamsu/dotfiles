@@ -13,14 +13,37 @@ M.selected_row = nil
 M.views = {}
 M.ns = vim.api.nvim_create_namespace("spring_tools_sidebar")
 
-M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer" }
+M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events" }
 M.tab_labels = {
+  dashboard = "Dashboard",
+  beans = "Beans",
+  endpoints = "Endpoints",
+  tests = "Tests",
+  config = "Config",
+  initializer = "Initializer",
+  events = "Events",
+}
+
+-- Short labels shown under each tab number in the tab grid.
+M.tab_short_labels = {
   dashboard = "Dash",
   beans = "Beans",
   endpoints = "Endp",
   tests = "Tests",
-  config = "Config",
+  config = "Conf",
   initializer = "Init",
+  events = "Evts",
+}
+
+-- Sidebar keymap option that selects each tab (displayed as its number).
+M.tab_keymap_names = {
+  dashboard = "switch_dashboard",
+  beans = "switch_beans",
+  endpoints = "switch_endpoints",
+  tests = "switch_tests",
+  config = "switch_config",
+  initializer = "switch_init",
+  events = "switch_events",
 }
 
 local function buf_is_valid()
@@ -39,18 +62,37 @@ function M.get_tab_index()
 end
 
 function M.render_tabs()
-  local segments = {}
+  local km = config.options.sidebar.keymaps or {}
+  local width = config.options.sidebar.width or 48
+
+  local tabs = {}
   for i, name in ipairs(M.tab_order) do
-    if not M.views[name] then goto continue end
-    local label = M.tab_labels[name] or name
-    local is_active = name == M.view
-    local icon = is_active and "\u{25cf}" or "\u{25cb}"
-    local hl = is_active and "SpringToolsSelected" or "SpringToolsDim"
-    local text = (i == 1 and " " or "") .. icon .. " " .. label .. (i < #M.tab_order and " " or "")
-    table.insert(segments, { text, hl })
-    ::continue::
+    if M.views[name] then
+      local key = km[M.tab_keymap_names[name] or ""]
+      tabs[#tabs + 1] = {
+        num = (key and #key == 1) and key or tostring(i),
+        label = M.tab_short_labels[name] or M.tab_labels[name] or name,
+        active = name == M.view,
+      }
+    end
   end
-  return { segments = segments }
+  if #tabs == 0 then return { lines = {} } end
+
+  local colw = math.max(4, math.floor((width - 1) / #tabs))
+  local function cell(text, hl)
+    text = text:sub(1, colw)
+    local left = math.floor((colw - #text) / 2)
+    local right = colw - #text - left
+    return { string.rep(" ", left) .. text .. string.rep(" ", right), hl }
+  end
+
+  local num_segments, label_segments = {}, {}
+  for _, tab in ipairs(tabs) do
+    num_segments[#num_segments + 1] = cell(tab.num, tab.active and "SpringToolsSelected" or "SpringToolsDim")
+    label_segments[#label_segments + 1] = cell(tab.label, tab.active and "SpringToolsAccent" or "SpringToolsDim")
+  end
+
+  return { lines = { { segments = num_segments }, { segments = label_segments } } }
 end
 
 function M.register_view(name, view)
@@ -175,8 +217,13 @@ function M.render()
   vim.api.nvim_buf_clear_namespace(M.buf, M.ns, 0, -1)
 
   local lines = {}
-  -- Tabs
-  table.insert(lines, M.render_tabs())
+  -- Tabs (may span multiple rows: number pills + legend)
+  local tabs = M.render_tabs()
+  if tabs.lines then
+    for _, tl in ipairs(tabs.lines) do table.insert(lines, tl) end
+  else
+    table.insert(lines, tabs)
+  end
   -- View header
   local sep_len = config.options.sidebar.width - 2
   local header = view.header and view:header() or { { " " .. view.title, "" } }
@@ -298,6 +345,9 @@ function M.setup_keymaps()
   bmap(km.switch_tests, [[:lua require('spring-tools.ui.sidebar').switch_view('tests')<CR>]])
   bmap(km.switch_config, [[:lua require('spring-tools.ui.sidebar').switch_view('config')<CR>]])
   bmap(km.switch_init, [[:lua require('spring-tools.ui.sidebar').switch_view('initializer')<CR>]])
+  if km.switch_events then
+    bmap(km.switch_events, [[:lua require('spring-tools.ui.sidebar').switch_view('events')<CR>]])
+  end
   if km.tab_next then
     bmap(km.tab_next, [[:lua require('spring-tools.ui.sidebar').tab_next()<CR>]])
   end
@@ -316,6 +366,8 @@ function M.setup_keymaps()
   end
   bmap("D", [[:lua require('spring-tools.config_diff').open()<CR>]])
   bmap("t", [[:lua require('spring-tools.ui.sidebar').test_endpoint()<CR>]])
+  bmap("L", [[:lua require('spring-tools.ui.sidebar').live_sync()<CR>]])
+  bmap("f", [[:lua require('spring-tools.ui.sidebar').toggle_favorite()<CR>]])
   if km.collapse_fold then
     bmap(km.collapse_fold, [[:lua require('spring-tools.ui.sidebar').collapse_parent()<CR>]])
   end
@@ -348,7 +400,7 @@ function M.show_help()
     { "  Navigation", "SpringToolsAccent" },
     { "    j/k     Move selection", "" },
     { "    h/l     Switch tabs", "" },
-    { "    1-5     Jump to tab", "" },
+    { "    1-7     Jump to tab", "" },
     { "    </>     Jump foldable headers", "" },
     { "", "" },
     { "  Folds", "SpringToolsAccent" },
@@ -366,6 +418,8 @@ function M.show_help()
     { "    d       Remove from cache", "" },
     { "    D       Config diff viewer", "" },
     { "    t       Test endpoint (curl)", "" },
+    { "    L       Sync live actuator mappings", "" },
+    { "    f       Toggle favorite", "" },
     { "    R       Refresh current tab", "" },
     { "    q       Close sidebar", "" },
     { "", "" },
@@ -374,6 +428,8 @@ function M.show_help()
     { "", "" },
     { "  Global", "SpringToolsAccent" },
     { "    :SpringSearch  Unified fuzzy search", "" },
+    { "    :SpringFavorites / :SpringRecent", "" },
+    { "    :SpringProfiles / :SpringConfigMetadata", "" },
     { "", "" },
     { "  Custom Run", "SpringToolsAccent" },
     { "    Enter on stopped -> picker", "" },
@@ -456,6 +512,15 @@ end
 function M.test_endpoint()
   local view = M.get_view()
   if view and view.test_endpoint then view:test_endpoint(M.selected) end
+end
+
+function M.live_sync()
+  local view = M.get_view()
+  if view and view.live_sync then view:live_sync(M.selected) end
+end
+
+function M.toggle_favorite()
+  require("spring-tools.favorites").toggle_selected()
 end
 
 local function is_foldable(item)
@@ -578,6 +643,7 @@ end
 
 function M.open_in_main(file, line)
   if not file then return end
+  pcall(function() require("spring-tools.favorites").record_selected() end)
   if not win_is_valid() then
     vim.cmd("edit " .. file)
     if line then vim.api.nvim_win_set_cursor(0, { line, 0 }); vim.cmd("normal! zz") end

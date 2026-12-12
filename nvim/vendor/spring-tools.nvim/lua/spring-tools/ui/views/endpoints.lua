@@ -181,7 +181,81 @@ function M.header()
       total = total + #g.endpoints
     end
   end
+  total = total + #(endpoints_mod.runtime_endpoints or {}) + #(endpoints_mod.runtime_grpc or {}) + #(endpoints_mod.runtime_graphql or {})
   return { { "Endpoints (" .. total .. ")", "SpringToolsHeader" } }
+end
+
+local function show_details(ep, project_root)
+  local d = ep.details or {}
+  local lines = {
+    ep.method .. " " .. ep.path,
+    "",
+  }
+  if ep.class_name then lines[#lines + 1] = "Handler: " .. ep.class_name .. (ep.method_name and ("#" .. ep.method_name) or "") end
+  if ep.handler then lines[#lines + 1] = "Handler: " .. ep.handler end
+  if ep.details_text then lines[#lines + 1] = "Predicate: " .. ep.details_text end
+  if ep.source then lines[#lines + 1] = "Source: " .. ep.source end
+  if ep.file then lines[#lines + 1] = "File: " .. ep.file .. ":" .. (ep.line or 1) end
+  if d.request_body then lines[#lines + 1] = "Request body: " .. d.request_body end
+  if d.consumes and #d.consumes > 0 then lines[#lines + 1] = "Consumes: " .. table.concat(d.consumes, ", ") end
+  if d.produces and #d.produces > 0 then lines[#lines + 1] = "Produces: " .. table.concat(d.produces, ", ") end
+  if d.roles and #d.roles > 0 then lines[#lines + 1] = "Security: " .. table.concat(d.roles, ", ") end
+  if d.params and #d.params > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Parameters:"
+    for _, p in ipairs(d.params) do
+      local ann = (#p.annotations > 0) and (" @" .. table.concat(p.annotations, " @")) or ""
+      lines[#lines + 1] = "  " .. (p.type or "?") .. " " .. (p.name or "?") .. ann
+    end
+    -- sample JSON body preview
+    local body = require("spring-tools.samples").endpoint_body(project_root or scan_dir(), ep)
+    if body then
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = "Sample request body:"
+      for line in body:gmatch("[^\n]+") do lines[#lines + 1] = "  " .. line end
+    end
+  end
+  local ui = require("spring-tools.ui")
+  local buf, win = ui.create_float_win({ width = 80, height = math.min(#lines + 4, 40), title = " Endpoint Details " })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.keymap.set("n", "q", function() pcall(vim.api.nvim_win_close, win, true) end, { buffer = buf, silent = true })
+  vim.keymap.set("n", "<Esc>", function() pcall(vim.api.nvim_win_close, win, true) end, { buffer = buf, silent = true })
+end
+
+local function append_runtime_rest(items, list, suffix, project_root)
+  if not list or #list == 0 then return end
+  local section_key = "runtime-rest" .. (suffix or "")
+  local collapsed = sections:is_collapsed(section_key)
+  items[#items + 1] = { type = "section_header", section_key = section_key, label = "Live Actuator Mappings  (" .. #list .. ")", collapsed = collapsed }
+  if collapsed then return end
+  local groups = {}
+  for _, ep in ipairs(list) do
+    ep.method = ep.method or "ANY"
+    groups[ep.method] = groups[ep.method] or {}
+    groups[ep.method][#groups[ep.method] + 1] = ep
+  end
+  for _, method in ipairs(method_order) do
+    if groups[method] then
+      local gk = "runtime-rest:" .. method .. (suffix or "")
+      local gc = sections:is_collapsed(gk)
+      items[#items + 1] = { type = "header", method = method, section_key = gk, label = method .. "  (" .. #groups[method] .. ")", collapsed = gc }
+      if not gc then
+        for _, ep in ipairs(groups[method]) do
+          items[#items + 1] = { type = "endpoint", endpoint = ep, project_root = project_root }
+        end
+      end
+    end
+  end
+  -- ANY leftovers
+  if groups["ANY"] then
+    local gk = "runtime-rest:ANY" .. (suffix or "")
+    local gc = sections:is_collapsed(gk)
+    items[#items + 1] = { type = "header", method = "ANY", section_key = gk, label = "ANY  (" .. #groups["ANY"] .. ")", collapsed = gc }
+    if not gc then
+      for _, ep in ipairs(groups["ANY"]) do items[#items + 1] = { type = "endpoint", endpoint = ep, project_root = project_root } end
+    end
+  end
 end
 
 local function build_single_items()
@@ -217,6 +291,10 @@ local function build_single_items()
 
   append_grpc_items(M.items, endpoints_mod.grpc_endpoints or {}, "")
   append_graphql_items(M.items, endpoints_mod.graphql_endpoints or {}, "")
+
+  append_runtime_rest(M.items, endpoints_mod.runtime_endpoints, "", scan_dir())
+  if #(endpoints_mod.runtime_grpc or {}) > 0 then append_grpc_items(M.items, endpoints_mod.runtime_grpc, ":runtime-grpc") end
+  if #(endpoints_mod.runtime_graphql or {}) > 0 then append_graphql_items(M.items, endpoints_mod.runtime_graphql, ":runtime-graphql") end
 
   local act_collapsed = sections:is_collapsed("actuator")
   M.items[#M.items + 1] = { type = "section_header", section_key = "actuator", label = "Actuator Endpoints  (" .. #actuator_mod.endpoints .. ")", collapsed = act_collapsed }
@@ -297,6 +375,13 @@ local function build_multi_items(projs)
 
         if #(data.graphql or {}) > 0 then
           append_graphql_items(M.items, data.graphql, ":" .. proj.root)
+        end
+
+        -- runtime discoveries are global (single active project) - shown under the first project only
+        if proj.root == (project.get_active_project() or {}).root then
+          if #(endpoints_mod.runtime_endpoints or {}) > 0 then append_runtime_rest(M.items, endpoints_mod.runtime_endpoints, ":" .. proj.root, proj.root) end
+          if #(endpoints_mod.runtime_grpc or {}) > 0 then append_grpc_items(M.items, endpoints_mod.runtime_grpc, ":runtime-grpc:" .. proj.root) end
+          if #(endpoints_mod.runtime_graphql or {}) > 0 then append_graphql_items(M.items, endpoints_mod.runtime_graphql, ":runtime-graphql:" .. proj.root) end
         end
 
         if #data.rest > 0 then
@@ -456,7 +541,19 @@ function M:on_activate(idx)
     local ep = item.endpoint
     local actions = {
       { label = "Jump to definition", fn = function()
-        sidebar.open_in_main(ep.file, ep.line)
+        if ep.file then sidebar.open_in_main(ep.file, ep.line)
+        else utils.notify("Runtime-only endpoint (no source location)", vim.log.levels.INFO) end
+      end },
+      { label = "Show details", fn = function()
+        show_details(ep, item.project_root)
+      end },
+      { label = "Copy JSON body", fn = function()
+        local body = require("spring-tools.samples").endpoint_body(item.project_root or scan_dir(), ep)
+        if body then vim.fn.setreg("+", body); utils.notify("JSON body copied")
+        else utils.notify("No @RequestBody type for this endpoint", vim.log.levels.INFO) end
+      end },
+      { label = "Save request", fn = function()
+        require("spring-tools.requests").save_from_endpoint(ep, item.project_root or scan_dir())
       end },
       { label = "Copy curl", fn = function()
         local port = M._get_port(item.project_root)
@@ -596,6 +693,12 @@ function M:on_activate(idx)
 end
 
 function M._get_port(project_root)
+  local root = project_root
+  if root then
+    local p
+    pcall(function() p = require("spring-tools.ports").get_http_port(root) end)
+    if p then return p end
+  end
   if project_root then
     for _, proj in ipairs(project.get_workspace_projects()) do
       if proj.root == project_root then
@@ -617,6 +720,21 @@ function M._get_port(project_root)
     end
   end
   return "8080"
+end
+
+function M.live_sync(_idx)
+  local root = scan_dir()
+  local port = M._get_port(root)
+  utils.notify("Syncing live Actuator mappings from port " .. port .. "...")
+  require("spring-tools.actuator_live").fetch(root, port, function(list, err)
+    if not list then
+      utils.notify("Actuator sync failed: " .. (err or "unknown error"), vim.log.levels.WARN)
+      return
+    end
+    endpoints_mod.runtime_endpoints = list
+    utils.notify("Synced " .. #list .. " live mappings")
+    sidebar.refresh()
+  end)
 end
 
 function M:test_endpoint(idx)

@@ -52,24 +52,7 @@ local function strip_proto_comments(line, in_block)
 end
 
 function M.find_schema_files(root)
-  local cmd = table.concat({
-    "find", utils.escape_shell_arg(root),
-    "\\( -type d \\( -name .git -o -name target -o -name build -o -name out -o -name node_modules -o -name .gradle \\) -prune \\)",
-    "-o", "-type", "f", "\\(",
-    "-name", "'*.proto'", "-o",
-    "-name", "'*.graphqls'", "-o",
-    "-name", "'*.graphql'",
-    "\\)", "-print",
-  }, " ")
-  local handle = io.popen(cmd)
-  if not handle then return {} end
-  local result = handle:read("*a")
-  handle:close()
-  local files = {}
-  for f in vim.gsplit(result, "\n", { plain = true, trimempty = true }) do
-    table.insert(files, f)
-  end
-  return files
+  return utils.find_files(root, { "*.proto", "*.graphqls", "*.graphql" })
 end
 
 function M.parse_proto(file_path)

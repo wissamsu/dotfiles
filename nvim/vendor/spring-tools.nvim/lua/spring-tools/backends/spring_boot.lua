@@ -47,6 +47,15 @@ function SpringBootBackend:get_run_command(proj)
   local cmd = self:get_build_command(proj)
   if not cmd then return nil end
   local args = vim.deepcopy(cmd)
+  local profile = nil
+  pcall(function() profile = require("spring-tools.ports").get_active_profile(proj.root) end)
+  if profile and profile ~= "" and profile ~= "default" then
+    if proj.build_type == "maven" then
+      table.insert(args, "-Dspring-boot.run.profiles=" .. profile)
+    else
+      table.insert(args, "--args=--spring.profiles.active=" .. profile)
+    end
+  end
   if proj.build_type == "maven" then
     table.insert(args, "spring-boot:run")
   else
@@ -186,7 +195,9 @@ end
 function SpringBootBackend:get_port(proj)
   local proc = backend.ProcessManager:get(proj)
   if proc and proc.port then return proc.port end
-  return self:_read_config_port(proj)
+  local port
+  pcall(function() port = require("spring-tools.ports").get_http_port(proj.root) end)
+  return port or self:_read_config_port(proj)
 end
 
 function SpringBootBackend:get_profile(proj)

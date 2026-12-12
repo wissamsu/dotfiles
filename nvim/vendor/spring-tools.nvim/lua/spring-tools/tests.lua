@@ -32,9 +32,8 @@ local function parse_surefire_per_class(output)
   return classes
 end
 
-local function parse_surefire_xml(proj_root)
+local function parse_junit_xml_dir(reports_dir)
   local method_results = {}
-  local reports_dir = proj_root .. "/target/surefire-reports"
   local ok, files = pcall(vim.fn.readdir, reports_dir)
   if not ok or not files then return {} end
   for _, file in ipairs(files) do
@@ -50,7 +49,7 @@ local function parse_surefire_xml(proj_root)
           for tc in content:gmatch('<testcase(.-)</testcase>') do
             local method = tc:match('name="([^"]+)"')
             if method then
-              local failed = tc:find('<failure') and true or false
+              local failed = (tc:find('<failure') or tc:find('<error')) and true or false
               method_results[simple_class][method] = failed and "failed" or "passed"
             end
           end
@@ -65,6 +64,18 @@ local function parse_surefire_xml(proj_root)
     end
   end
   return method_results
+end
+
+
+local function parse_surefire_xml(proj_root)
+  local merged = {}
+  for _, dir in ipairs({ proj_root .. "/target/surefire-reports", proj_root .. "/build/test-results/test", proj_root .. "/build/test-results" }) do
+    for cls, methods in pairs(parse_junit_xml_dir(dir)) do
+      merged[cls] = merged[cls] or {}
+      for m, s in pairs(methods) do merged[cls][m] = s end
+    end
+  end
+  return merged
 end
 
 local function parse_gradle_per_class(output)
@@ -278,7 +289,8 @@ function M.run_test_class(test_class)
     return
   end
 
-  local cmd = project.get_test_command(proj, test_class, nil)
+  local be = project.get_backend_for_project(proj)
+  local cmd = be and be:get_test_command(proj, test_class, nil)
   if not cmd then return end
 
   utils.notify("Running tests: " .. test_class)
@@ -292,7 +304,8 @@ function M.run_test_method(test_class, test_method)
     return
   end
 
-  local cmd = project.get_test_command(proj, test_class, test_method)
+  local be = project.get_backend_for_project(proj)
+  local cmd = be and be:get_test_command(proj, test_class, test_method)
   if not cmd then return end
 
   utils.notify("Running test: " .. test_class .. "#" .. test_method)
@@ -306,8 +319,9 @@ function M.run_all_tests()
     return
   end
 
-  local build = project.get_build_command(proj)
-  if not build then return end
+  local be = project.get_backend_for_project(proj)
+  local build = be and be:get_build_command(proj)
+  if not build then utils.notify("Could not resolve build command", vim.log.levels.WARN); return end
   local cmd = vim.deepcopy(build)
   table.insert(cmd, "test")
 
@@ -319,6 +333,7 @@ function M.run_test_process(cmd, cwd)
   local output_lines = {}
 
   M.current_job = utils.job_start(cmd, {
+    cwd = cwd,
     on_stdout = function(_, data)
       if data then
         for _, line in ipairs(data) do
@@ -355,6 +370,11 @@ function M.handle_test_results(output_lines, exit_code)
     results = parse_gradle_output(raw_output)
     M.class_results = parse_gradle_per_class(raw_output)
     M.method_results = parse_gradle_per_method(raw_output)
+    local xml_results = proj and proj.root and parse_surefire_xml(proj.root) or {}
+    for cls, methods in pairs(xml_results) do
+      M.method_results[cls] = M.method_results[cls] or {}
+      for m, s in pairs(methods) do M.method_results[cls][m] = s end
+    end
   else
     results = parse_junit5_output(raw_output)
     M.class_results = parse_surefire_per_class(raw_output)
@@ -392,11 +412,12 @@ function M.show_results(results)
   end
 
   table.insert(lines, " Actions:")
-  table.insert(lines, "  q - close    f - jump to first failure")
+  table.insert(lines, "  q - close    f - jump to first failure    r - rerun failed")
 
   ui.set_lines(buf, lines)
 
   vim.api.nvim_buf_set_keymap(buf, "n", "q", "<cmd>close<CR>", { noremap = true, silent = true, nowait = true })
+  vim.api.nvim_buf_set_keymap(buf, "n", "r", ":lua require('spring-tools.tests').rerun_failed()<CR>", { noremap = true, silent = true, nowait = true })
   if results.stack_traces and #results.stack_traces > 0 then
     vim.api.nvim_buf_set_keymap(buf, "n", "f", ":lua require('spring-tools.tests').jump_to_failure()<CR>", { noremap = true, silent = true, nowait = true })
   end
@@ -461,10 +482,11 @@ end
 function M.run_current_method()
   local buf = vim.api.nvim_get_current_buf()
   local file = vim.api.nvim_buf_get_name(buf)
-  if not file:match("%.java$") then
-    utils.notify("Not a Java file", vim.log.levels.WARN)
+  if not file:match("%.java$") and not file:match("%.kts?$") then
+    utils.notify("Not a Java/Kotlin file", vim.log.levels.WARN)
     return
   end
+  local is_kt = file:match("%.kts?$") ~= nil
 
   local cursor = vim.api.nvim_win_get_cursor(0)
   local content = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -474,7 +496,7 @@ function M.run_current_method()
   for i = cursor[1] - 1, 1, -1 do
     if content[i] and content[i]:find("@Test") then
       for j = i, math.min(i + 3, #content) do
-        local m = content[j]:match("void%s+(%w+)%s*%(")
+        local m = content[j]:match("void%s+(%w+)%s*%(") or content[j]:match("fun%s+(%w+)%s*%(")
         if m then
           method_match = m
           break
@@ -515,8 +537,8 @@ end
 function M.run_current_class()
   local buf = vim.api.nvim_get_current_buf()
   local file = vim.api.nvim_buf_get_name(buf)
-  if not file:match("%.java$") then
-    utils.notify("Not a Java file", vim.log.levels.WARN)
+  if not file:match("%.java$") and not file:match("%.kts?$") then
+    utils.notify("Not a Java/Kotlin file", vim.log.levels.WARN)
     return
   end
 
@@ -527,7 +549,7 @@ function M.run_current_class()
   for _, line in ipairs(content) do
     local p = line:match("package%s+([%w%.]+)")
     if p then package_match = p end
-    local c = line:match("class%s+(%w+)")
+    local c = line:match("class%s+(%w+)") or line:match("object%s+(%w+)")
     if c then class_match = c end
   end
 
@@ -538,5 +560,96 @@ function M.run_current_class()
     utils.notify("Could not determine class name", vim.log.levels.WARN)
   end
 end
+
+
+function M.failed_list()
+  local failed = {}
+  for cls, methods in pairs(M.method_results or {}) do
+    for method, status in pairs(methods) do
+      if status == "failed" then failed[#failed + 1] = { class = cls, method = method } end
+    end
+  end
+  table.sort(failed, function(a, b)
+    if a.class ~= b.class then return a.class < b.class end
+    return a.method < b.method
+  end)
+  return failed
+end
+
+local function resolve_full_class(simple)
+  local proj = project.get_active_project()
+  if not proj then return simple end
+  for _, test in ipairs(M.find_test_methods(proj.root)) do
+    if test.class == simple then return test.full_class end
+  end
+  return simple
+end
+
+function M.rerun_failed()
+  local failed = M.failed_list()
+  if #failed == 0 then
+    utils.notify("No failed tests from the last run", vim.log.levels.INFO)
+    return
+  end
+  local proj = project.get_active_project()
+  if not proj then utils.notify("No project found", vim.log.levels.WARN); return end
+  local build = project.get_build_command and project.get_build_command(proj) or nil
+  if not build then
+    local be = project.get_backend_for_project(proj)
+    build = be and be:get_build_command(proj)
+  end
+  if not build then utils.notify("Could not resolve build command", vim.log.levels.WARN); return end
+  local cmd = vim.deepcopy(build)
+  cmd[#cmd + 1] = "test"
+  if proj.build_type == "maven" then
+    local refs = {}
+    for _, f in ipairs(failed) do refs[#refs + 1] = resolve_full_class(f.class) .. "#" .. f.method end
+    cmd[#cmd + 1] = "-Dtest=" .. table.concat(refs, ",")
+  else
+    for _, f in ipairs(failed) do
+      cmd[#cmd + 1] = "--tests"
+      cmd[#cmd + 1] = resolve_full_class(f.class) .. "." .. f.method
+    end
+  end
+  utils.notify("Re-running " .. #failed .. " failed test(s)...")
+  M.run_test_process(cmd, proj.root)
+end
+
+function M.run_coverage()
+  local proj = project.get_active_project()
+  if not proj then utils.notify("No project found", vim.log.levels.WARN); return end
+  local be = project.get_backend_for_project(proj)
+  local build = be and be:get_build_command(proj)
+  if not build then utils.notify("Could not resolve build command", vim.log.levels.WARN); return end
+  local cmd = vim.deepcopy(build)
+  if proj.build_type == "maven" then
+    cmd[#cmd + 1] = "test"
+    cmd[#cmd + 1] = "jacoco:report"
+  else
+    cmd[#cmd + 1] = "test"
+    cmd[#cmd + 1] = "jacocoTestReport"
+  end
+  utils.notify("Running tests with coverage (JaCoCo)...")
+  M._coverage_root = proj.root
+  M.run_test_process(cmd, proj.root)
+end
+
+function M.open_coverage_report()
+  local root = M._coverage_root or (project.get_active_project() or {}).root
+  if not root then return end
+  for _, rel in ipairs({ "target/site/jacoco/index.html", "build/reports/jacoco/test/html/index.html" }) do
+    local path = root .. "/" .. rel
+    if vim.fn.filereadable(path) == 1 then
+      if vim.fn.has("mac") == 1 then vim.fn.system({ "open", path })
+      elseif vim.fn.has("unix") == 1 then vim.fn.system({ "xdg-open", path }) end
+      utils.notify("Opened coverage report")
+      return
+    end
+  end
+  utils.notify("No JaCoCo report found (is the jacoco plugin configured?)", vim.log.levels.WARN)
+end
+
+M._parse_surefire_xml = parse_surefire_xml
+M._parse_junit5 = parse_junit5_output
 
 return M

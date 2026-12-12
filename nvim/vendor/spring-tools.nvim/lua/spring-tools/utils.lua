@@ -202,21 +202,41 @@ function M.build_type(project_root)
   return nil
 end
 
-function M.find_java_files(dir)
-  local args = {
-    "find", M.escape_shell_arg(dir),
-    "\\( -type d \\( -name .git -o -name target -o -name build -o -name out -o -name node_modules -o -name .gradle \\) -prune \\)",
-    "-o", "-type", "f", "-name", "'*.java'", "-print",
-  }
-  local handle = io.popen(table.concat(args, " "))
-  if not handle then return {} end
-  local result = handle:read("*a")
-  handle:close()
-  local files = {}
-  for f in vim.gsplit(result, "\n", { plain = true, trimempty = true }) do
-    table.insert(files, f)
+local excluded_dirs = {
+  "/.git/", "/target/", "/build/", "/out/", "/node_modules/", "/.gradle/",
+  "/.idea/", "/.settings/", "/bin/", "/dist/", "/.venv/",
+}
+
+local function is_excluded_path(path)
+  local normalized = "/" .. path:gsub("\\", "/") .. "/"
+  for _, dir in ipairs(excluded_dirs) do
+    if normalized:find(dir, 1, true) then return true end
   end
+  return false
+end
+
+function M.find_files(dir, patterns)
+  local files = {}
+  local seen = {}
+  for _, pat in ipairs(patterns) do
+    local matches = vim.fn.globpath(dir, "**/" .. pat, false, true)
+    for _, f in ipairs(matches) do
+      if not seen[f] and vim.fn.isdirectory(f) == 0 and not is_excluded_path(f) then
+        seen[f] = true
+        files[#files + 1] = f
+      end
+    end
+  end
+  table.sort(files)
   return files
+end
+
+function M.find_java_files(dir)
+  return M.find_files(dir, { "*.java", "*.kt" })
+end
+
+function M.find_source_files(dir)
+  return M.find_java_files(dir)
 end
 
 function M.file_modified_since(path, timestamp)
@@ -237,6 +257,7 @@ end
 function M.job_start(cmd, opts)
   opts = opts or {}
   local job_id = vim.fn.jobstart(cmd, {
+    cwd = opts.cwd,
     on_stdout = opts.on_stdout,
     on_stderr = opts.on_stderr,
     on_exit = opts.on_exit,

@@ -28,6 +28,7 @@ M.defaults = {
       switch_tests = "4",
       switch_config = "5",
       switch_init = "6",
+      switch_events = "7",
       tab_next = "l",
       tab_prev = "h",
       show_help = "?",
@@ -45,6 +46,9 @@ M.defaults = {
   endpoints = {
     grpc_port = "9090",
     graphql_path = "/graphql",
+  },
+  config_metadata = {
+    diagnostics = false,
   },
   keymaps = {
     enable = true,

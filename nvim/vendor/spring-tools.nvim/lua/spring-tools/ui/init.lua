@@ -145,33 +145,48 @@ end
 function M.start_background_job(cmd, cwd, callbacks)
   callbacks = callbacks or {}
   local all_data = {}
+  -- Line-buffered streaming: emit complete lines as they arrive (so long
+  -- tests show live progress) while holding partial-line fragments.
+  local partial = ""
 
-  local function collect_data(data)
-    if not data then return end
-    for _, line in ipairs(data) do
-      if line ~= "" then
-        table.insert(all_data, line)
+  local function emit(lines, cb)
+    for _, line in ipairs(lines) do
+      if line ~= "" then table.insert(all_data, line) end
+    end
+    if cb and #lines > 0 then cb(lines) end
+  end
+
+  local function feed(data, cb)
+    if not data or #data == 0 then return end
+    local lines = {}
+    for i, chunk in ipairs(data) do
+      if i == 1 then chunk = partial .. chunk end
+      if i == #data then
+        partial = chunk
+      else
+        lines[#lines + 1] = chunk
       end
+    end
+    emit(lines, cb)
+  end
+
+  local function flush(cb)
+    if partial ~= "" then
+      emit({ partial }, cb)
+      partial = ""
     end
   end
 
   local job_id = vim.fn.jobstart(cmd, {
     cwd = cwd,
-    on_stdout = function(_, data)
-      collect_data(data)
-      if callbacks.on_stdout then callbacks.on_stdout(data) end
-    end,
-    on_stderr = function(_, data)
-      collect_data(data)
-      if callbacks.on_stderr then callbacks.on_stderr(data) end
-    end,
+    on_stdout = function(_, data) feed(data, callbacks.on_stdout) end,
+    on_stderr = function(_, data) feed(data, callbacks.on_stderr) end,
     on_exit = function(_, exit_code, _)
+      flush(callbacks.on_stdout)
       vim.schedule(function()
         if callbacks.on_exit then callbacks.on_exit(exit_code, all_data) end
       end)
     end,
-    stdout_buffered = true,
-    stderr_buffered = true,
   })
 
   return job_id, all_data

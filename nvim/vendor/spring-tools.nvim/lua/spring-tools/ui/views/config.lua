@@ -1,4 +1,5 @@
 local config_mod = require("spring-tools.config_explorer")
+local metadata_mod = require("spring-tools.config_metadata")
 local project = require("spring-tools.project")
 local sidebar = require("spring-tools.ui.sidebar")
 local output = require("spring-tools.ui.output")
@@ -93,15 +94,33 @@ local function build_items_for_properties(props, source_prefix)
   return items
 end
 
+local function build_metadata_items(entries, source_prefix)
+  if not entries or #entries == 0 then return {} end
+  local items = {}
+  local key = (source_prefix or "") .. "metadata"
+  local collapsed = sections:is_collapsed(key)
+  items[#items + 1] = { type = "file_section", key = key, label = "Metadata (" .. #entries .. " properties)", collapsed = collapsed }
+  if collapsed then return items end
+  for _, entry in ipairs(entries) do
+    items[#items + 1] = { type = "meta_prop", entry = entry }
+  end
+  return items
+end
+
 function M:load_items()
   local multi = project.is_multi_project()
 
   M.items = {}
 
   if not multi then
-    config_mod.build_index(scan_dir())
+    local root = scan_dir()
+    config_mod.build_index(root)
     local items = build_items_for_properties(config_mod.properties)
     for _, item in ipairs(items) do
+      table.insert(M.items, item)
+    end
+    metadata_mod.build_index(root)
+    for _, item in ipairs(build_metadata_items(metadata_mod.entries)) do
       table.insert(M.items, item)
     end
   else
@@ -114,7 +133,12 @@ function M:load_items()
           M._project_data[proj.root] = { name = proj.name, properties = {} }
         else
           config_mod.build_index(proj.root)
-          M._project_data[proj.root] = { name = proj.name, properties = vim.deepcopy(config_mod.properties) }
+          metadata_mod.build_index(proj.root)
+          M._project_data[proj.root] = {
+            name = proj.name,
+            properties = vim.deepcopy(config_mod.properties),
+            metadata = vim.deepcopy(metadata_mod.entries),
+          }
         end
       end
     end
@@ -128,7 +152,7 @@ function M:load_items()
             data = { name = proj.name, properties = {} }
           else
             config_mod.build_index(proj.root)
-            data = { name = proj.name, properties = vim.deepcopy(config_mod.properties) }
+            data = { name = proj.name, properties = vim.deepcopy(config_mod.properties), metadata = vim.deepcopy(metadata_mod.entries) }
           end
           M._project_data[proj.root] = data
         end
@@ -139,6 +163,9 @@ function M:load_items()
           local prefix = proj.root .. ":"
           local items = build_items_for_properties(data.properties, prefix)
           for _, item in ipairs(items) do
+            table.insert(M.items, item)
+          end
+          for _, item in ipairs(build_metadata_items(data.metadata, prefix)) do
             table.insert(M.items, item)
           end
           if proj.children and #proj.children > 0 then
@@ -191,6 +218,19 @@ function M:render_item(item, selected)
     local pfx = multi and "      " or "    "
     local hl = selected and "SpringToolsSelected" or "SpringToolsConfigSection"
     return { { pfx .. icon .. " " .. item.label, hl } }
+  end
+  if item.type == "meta_prop" then
+    local pfx = multi and "          " or "        "
+    local entry = item.entry
+    local text = entry.name
+    if entry.default ~= nil then text = text .. " [" .. tostring(entry.default) .. "]" end
+    if selected then
+      return { { pfx .. text, "SpringToolsSelected" } }
+    end
+    return { { segments = {
+      { pfx .. text, "SpringToolsConfigKey" },
+      entry.description and { "  " .. entry.description:sub(1, 30), "SpringToolsDim" } or { "", nil },
+    } } }
   end
   local sub_key = item.prop.key:sub(#get_top_key(item.prop.key) + 2)
   local value = item.prop.value
@@ -258,6 +298,26 @@ function M:on_activate(idx)
   end
   if item.prop and item.prop.file then
     sidebar.open_in_main(item.prop.file, item.prop.line)
+    return
+  end
+  if item.type == "meta_prop" then
+    local entry = item.entry
+    local actions = {
+      { label = "Copy key", fn = function()
+        vim.fn.setreg("+", entry.name)
+        utils.notify("Copied: " .. entry.name)
+      end },
+      { label = "Jump to source", fn = function()
+        if entry.file and vim.fn.filereadable(entry.file) == 1 then
+          sidebar.open_in_main(entry.file, entry.line or 1)
+        else
+          utils.notify("No source location", vim.log.levels.WARN)
+        end
+      end },
+    }
+    utils.pick(actions, { prompt_title = entry.name }, function(action)
+      if action then action.fn() end
+    end)
   end
 end
 

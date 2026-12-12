@@ -16,16 +16,16 @@ function M.find_config_files(project_root)
   }
 
   local files = {}
+  local seen = {}
+  local patterns = { "application*.properties", "application*.yml", "application*.yaml", "bootstrap*.properties", "bootstrap*.yml", "bootstrap*.yaml" }
   for _, dir in ipairs(config_dirs) do
     if vim.fn.isdirectory(dir) == 1 then
-      local patterns = { "application*.properties", "application*.yml", "application*.yaml", "bootstrap*.properties", "bootstrap*.yml" }
       for _, pat in ipairs(patterns) do
-        local handle = io.popen("find " .. utils.escape_shell_arg(dir) .. " -maxdepth 1 -name '" .. pat .. "' 2>/dev/null")
-        if handle then
-          for f in handle:lines() do
+        for _, f in ipairs(vim.fn.globpath(dir, pat, false, true)) do
+          if not seen[f] then
+            seen[f] = true
             table.insert(files, f)
           end
-          handle:close()
         end
       end
     end

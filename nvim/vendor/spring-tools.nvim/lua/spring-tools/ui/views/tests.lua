@@ -48,6 +48,9 @@ function M:load_items()
     end
     M.items = {}
     table.insert(M.items, { type = "all", label = "Run all tests" })
+    if tests_mod.failed_list and #tests_mod.failed_list() > 0 then
+      table.insert(M.items, { type = "rerun_failed", label = "Rerun failed tests (" .. #tests_mod.failed_list() .. ")" })
+    end
     for _, test in ipairs(M._test_classes or {}) do
       local is_collapsed = sections:is_collapsed(test.class)
       M.items[#M.items + 1] = { type = "class", test = test, label = test.class, section_key = test.class, collapsed = is_collapsed }
@@ -169,14 +172,14 @@ function M:render_item(item, selected)
   return { { pfx .. status_icon .. " " .. item.label, hl } }
 end
 
-function M:run_test(cmd)
+function M:run_test(cmd, cwd)
   local ui = require("spring-tools.ui")
   local output_lines = {}
   output.show({ "Running tests..." }, "Test Output")
-  ui.start_background_job(cmd, nil, {
+  ui.start_background_job(cmd, cwd, {
     on_stdout = function(data)
       if data then
-        for _, l in ipairs(data) do output.append(l) end
+        output.append_lines(data)
         vim.schedule(function()
           if output.buf and vim.api.nvim_buf_is_valid(output.buf) then
             local lc = vim.api.nvim_buf_line_count(output.buf)
@@ -188,7 +191,7 @@ function M:run_test(cmd)
       end
     end,
     on_stderr = function(data)
-      if data then for _, l in ipairs(data) do output.append(l) end end
+      if data then output.append_lines(data) end
     end,
     on_exit = function(exit_code, all_data)
       tests_mod.handle_test_results(all_data, exit_code)
@@ -218,13 +221,17 @@ function M:on_activate(idx)
   end
 
   local cmd
+  if item.type == "rerun_failed" then
+    tests_mod.rerun_failed()
+    return
+  end
   if item.type == "all" then
     cmd = be:get_build_command(proj)
     if cmd then table.insert(cmd, "test") end
   elseif item.type == "method" then
     cmd = be:get_test_command(proj, item.test.full_class, item.method.name)
   end
-  if cmd then M:run_test(cmd) end
+  if cmd then M:run_test(cmd, proj.root) end
 end
 
 function M:fold_all(open)

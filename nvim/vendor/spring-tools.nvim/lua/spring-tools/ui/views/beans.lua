@@ -173,7 +173,11 @@ function M:render_item(item, selected)
   end
   local pad = item._indent and string.rep("  ", item._indent + 3) or "      "
   local hl = selected and "SpringToolsSelected" or "SpringToolsBeanName"
-  return { { pad .. item.bean.name, hl } }
+  local label = item.bean.name
+  if item.bean.dependencies and #item.bean.dependencies > 0 then
+    label = label .. "  (" .. #item.bean.dependencies .. ")"
+  end
+  return { { pad .. label, hl } }
 end
 
 function M:on_activate(idx)
@@ -189,7 +193,72 @@ function M:on_activate(idx)
     sidebar.refresh()
     return
   end
-  sidebar.open_in_main(item.bean.file, item.bean.line)
+  local bean = item.bean
+  if item.type == "bean_method" or not bean or bean.type == "beans" then
+    sidebar.open_in_main(bean.file, bean.line)
+    return
+  end
+  local deps = bean.dependencies or {}
+  local dependents = beans_mod.find_dependents(bean.name)
+  if #deps == 0 and #dependents == 0 then
+    sidebar.open_in_main(bean.file, bean.line)
+    return
+  end
+  local actions = {
+    { label = "Jump to definition", fn = function()
+      sidebar.open_in_main(bean.file, bean.line)
+    end },
+    { label = "Dependencies (" .. #deps .. ")", fn = function()
+      if #deps == 0 then
+        require("spring-tools.utils").notify("No bean dependencies detected", vim.log.levels.INFO)
+        return
+      end
+      local items = {}
+      for _, name in ipairs(deps) do
+        local target = nil
+        for _, b in ipairs(beans_mod.beans) do
+          if b.name == name and b.type ~= "beans" then target = b; break end
+        end
+        items[#items + 1] = { name = name, bean = target }
+      end
+      require("spring-tools.utils").pick(items, {
+        prompt_title = " Dependencies of " .. bean.name .. " ",
+        entry_maker = function(dep)
+          return { value = dep, display = dep.name, ordinal = dep.name }
+        end,
+      }, function(dep)
+        if dep.bean then
+          sidebar.open_in_main(dep.bean.file, dep.bean.line)
+        else
+          require("spring-tools.utils").notify("Bean not found: " .. dep.name, vim.log.levels.WARN)
+        end
+      end)
+    end },
+    { label = "Dependents (" .. #dependents .. ")", fn = function()
+      if #dependents == 0 then
+        require("spring-tools.utils").notify("No dependent beans detected", vim.log.levels.INFO)
+        return
+      end
+      require("spring-tools.utils").pick(dependents, {
+        prompt_title = " Beans depending on " .. bean.name .. " ",
+        entry_maker = function(dep)
+          return { value = dep, display = dep.name, ordinal = dep.name }
+        end,
+      }, function(dep)
+        sidebar.open_in_main(dep.file, dep.line)
+      end)
+    end },
+  }
+  local sidebar_win = sidebar.win
+  if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+    pcall(vim.api.nvim_set_current_win, sidebar_win)
+  end
+  local labels = vim.tbl_map(function(a) return a.label end, actions)
+  local map = {}
+  for _, a in ipairs(actions) do map[a.label] = a.fn end
+  vim.ui.select(labels, { prompt = bean.name .. ":" }, function(choice)
+    if choice and map[choice] then map[choice]() end
+  end)
 end
 
 function M:fold_all(open)

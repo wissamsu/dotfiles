@@ -1,0 +1,139 @@
+*spring-tools.txt*  Spring Tools for Neovim
+
+Spring Tools is a sidebar-driven toolkit for Spring Boot projects (Maven or
+Gradle, Java or Kotlin): bean and endpoint explorers, a test runner,
+configuration explorer, scheduled/messaging listeners, live Actuator sync,
+saved HTTP requests, favorites/recents, scaffolding, and more.
+
+CONTENTS                                                    *spring-tools-contents*
+
+  1. Requirements .............. |spring-tools-requirements|
+  2. Setup ..................... |spring-tools-setup|
+  3. Commands .................. |spring-tools-commands|
+  4. Sidebar keymaps ........... |spring-tools-keymaps|
+  5. Views ..................... |spring-tools-views|
+  6. Live discovery ............ |spring-tools-live|
+  7. Telescope ................. |spring-tools-telescope|
+  8. Configuration ............. |spring-tools-config|
+
+==============================================================================
+1. REQUIREMENTS                                               *spring-tools-requirements*
+
+- Neovim 0.10+ (uses vim.islist, built-in treesitter).
+- Tree-sitter Java parser for Java sources (Kotlin sources are parsed with a
+  built-in line-based parser and need no grammar).
+- Optional: telescope.nvim, curl, grpcurl (gRPC reflection), xdg-open/open.
+
+==============================================================================
+2. SETUP                                                          *spring-tools-setup*
+
+With lazy.nvim, pointing at a vendored checkout:
+
+>lua
+  {
+    dir = vim.fn.stdpath("config") .. "/vendor/spring-tools.nvim",
+    config = function()
+      require("spring-tools").setup({ --[[ options ]] })
+    end,
+  }
+<
+
+==============================================================================
+3. COMMANDS                                                     *spring-tools-commands*
+
+Core:
+  :SpringBoot / :SpringTools   Dashboard                          *SpringBoot*
+  :SpringBeans                 Bean explorer                      *SpringBeans*
+  :SpringEndpoints             REST/gRPC/GraphQL endpoints        *SpringEndpoints*
+  :SpringEvents                Scheduled/messaging/event view     *SpringEvents*
+  :SpringTest                  Test runner view                   *SpringTest*
+  :SpringTestClass             Run test class at cursor           *SpringTestClass*
+  :SpringTestMethod            Run test method at cursor          *SpringTestMethod*
+  :SpringRerunFailed           Re-run failed tests from last run  *SpringRerunFailed*
+  :SpringCoverage              Run tests with JaCoCo coverage     *SpringCoverage*
+  :SpringConfig                Configuration explorer             *SpringConfig*
+  :SpringConfigSearch {q}      Search config properties           *SpringConfigSearch*
+  :SpringConfigMetadata        Browse @ConfigurationProperties metadata *SpringConfigMetadata*
+  :SpringProfiles              Manage Spring profiles             *SpringProfiles*
+  :SpringSearch                Unified fuzzy search               *SpringSearch*
+  :SpringFavorites             Browse favorites                   *SpringFavorites*
+  :SpringRecent                Browse recently visited items      *SpringRecent*
+  :SpringRequests              Browse saved HTTP requests         *SpringRequests*
+  :SpringBeanCycles            Show bean dependency cycles        *SpringBeanCycles*
+  :SpringUnusedBeans           Show possibly unused beans         *SpringUnusedBeans*
+  :SpringLiveSync              Sync Actuator /actuator/mappings   *SpringLiveSync*
+  :SpringRuntimeHealth         Live Actuator health               *SpringRuntimeHealth*
+  :SpringGrpcReflect           Discover gRPC via reflection       *SpringGrpcReflect*
+  :SpringGraphqlIntrospect     Discover GraphQL via introspection *SpringGraphqlIntrospect*
+  :SpringOpenApi [url]         Open springdoc Swagger UI          *SpringOpenApi*
+  :SpringScaffold [kind]       Scaffold controller/service/...    *SpringScaffold*
+  :SpringConfigDiff            Diff two config files              *SpringConfigDiff*
+  :SpringCommands              Saved custom command history       *SpringCommands*
+  :SpringRefresh               Refresh all indexes                *SpringRefresh*
+  :SpringClearCache            Clear all caches                   *SpringClearCache*
+  :SpringInit                  Spring Initializr view             *SpringInit*
+
+==============================================================================
+4. SIDEBAR KEYMAPS                                            *spring-tools-keymaps*
+
+  j/k        Move selection          Enter      Activate / fold
+  h/l, 1-7   Switch tabs             c/O        Collapse/expand folds
+  </>        Jump folds              C/E        Collapse/expand all
+  t          Test endpoint (curl)    L          Live Actuator sync
+  f          Toggle favorite         /          Unified search
+  o          Toggle output panel     p          Preview config value
+  d          Remove from cache       D          Config diff
+  R          Refresh                  q          Close / help-close
+  ?          Help
+
+==============================================================================
+5. VIEWS                                                          *spring-tools-views*
+
+Dashboard   Run/build/stop projects; logs; profile-aware run commands.
+Beans       @Component/@Service/... classes and @Bean methods, with
+            dependency counts; Enter shows dependencies/dependents.
+Endpoints   REST, gRPC, GraphQL, Actuator, plus live-discovered sections.
+            Enter shows details, JSON body sample, save-request, curl, send.
+Tests       Test classes/methods with per-method results; r = rerun failed
+            in the results float.
+Config      application.* properties plus @ConfigurationProperties metadata.
+Events      @Scheduled tasks, Kafka/Rabbit/JMS/SQS listeners, @EventListener.
+Init        Spring Initializr project generator.
+
+==============================================================================
+6. LIVE DISCOVERY                                               *spring-tools-live*
+
+Live sections appear in the Endpoints view after discovery:
+
+  :SpringLiveSync           GET /actuator/mappings on the detected port.
+  :SpringRuntimeHealth      GET /actuator/health.
+  :SpringGrpcReflect        grpcurl reflection (needs grpcurl + server.reflection).
+  :SpringGraphqlIntrospect  GraphQL __schema introspection.
+
+Ports and the GraphQL path are auto-detected from application.properties /
+application.yml (server.port, grpc.server.port, spring.graphql.path).
+
+==============================================================================
+7. TELESCOPE                                                  *spring-tools-telescope*
+
+>lua
+  require("telescope").load_extension("spring_tools")
+  -- then e.g. :Telescope spring_tools search|endpoints|beans|tests|config|events
+<
+
+==============================================================================
+8. CONFIGURATION                                              *spring-tools-config*
+
+Options live under setup({ ... }); notable keys:
+
+  config_metadata.diagnostics  Lint unknown spring.* keys in config buffers
+                               (default false, opt-in).
+  endpoints.grpc_port          Default gRPC port for copy-grpcurl commands.
+
+Kotlin files (*.kt) are supported throughout: endpoints, beans, tests,
+config classes, events, and scaffolding (matches the current buffer type).
+
+Run the bundled parser tests with:
+  nvim --headless -u NONE -i NONE -n -c "luafile tests/run.lua" -c "qa!"
+
+vim:tw=78:ts=8:ft=help:norl:

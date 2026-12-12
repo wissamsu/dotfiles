@@ -16,6 +16,9 @@ M.icons = {
   test_class = "",
   test_method = "",
   config = "",
+  event = "\239\128\151",
+  metadata = "\239\128\154",
+  favorite = "\239\128\181",
 }
 
 local function get_icon(key)
@@ -31,6 +34,9 @@ local type_labels = {
   test_class = "Test Class",
   test_method = "Test Method",
   config = "Config",
+  event = "Event",
+  metadata = "Metadata",
+  favorite = "Favorite",
 }
 
 local function scan_dir()
@@ -147,6 +153,55 @@ function M.collect()
           }
         end
       end
+    end
+  end
+
+  -- Scheduled / messaging / event listeners
+  local ev_ok, events_mod = pcall(require, "spring-tools.events")
+  if ev_ok and events_mod then
+    local list = events_mod.all(root)
+    for _, ev in ipairs(list or {}) do
+      entries[#entries + 1] = {
+        type = "event",
+        icon = get_icon("event"),
+        label = prefix .. ev.kind .. ": " .. (ev.name or ""),
+        detail = ev.schedule or ev.target or ev.broker or ev.annotation,
+        file = ev.file,
+        line = ev.line,
+      }
+    end
+  end
+
+  -- Configuration metadata (@ConfigurationProperties)
+  local md_ok, metadata_mod = pcall(require, "spring-tools.config_metadata")
+  if md_ok and metadata_mod then
+    local idx = metadata_mod.build_index(root) or {}
+    local list = type(idx) == "table" and idx.properties or idx
+    if type(list) == "table" then
+      for _, prop in ipairs(list) do
+        entries[#entries + 1] = {
+          type = "metadata",
+          icon = get_icon("metadata"),
+          label = prefix .. (prop.key or prop.name or ""),
+          detail = "@ConfigurationProperties " .. (prop.prefix or prop.source_type or "") .. (prop.type and (" (" .. prop.type .. ")") or ""),
+          file = prop.file,
+          line = prop.line,
+        }
+      end
+    end
+  end
+
+  -- Favorites (global, listed once per root pass but only on first root)
+  if root == roots[1].root and utils.cache.data and utils.cache.data.favorites_v1 then
+    for _, fav in ipairs(utils.cache.data.favorites_v1) do
+      entries[#entries + 1] = {
+        type = "favorite",
+        icon = get_icon("favorite"),
+        label = prefix .. (fav.label or ""),
+        detail = fav.kind,
+        file = fav.file,
+        line = fav.line,
+      }
     end
   end
 

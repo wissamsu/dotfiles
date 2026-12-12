@@ -22,6 +22,6 @@ function M.open()
   commands.open_sidebar("dashboard")
 end
 
-M.version = "0.4.0"
+M.version = "0.5.0"
 
 return M

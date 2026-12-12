@@ -1,6 +1,6 @@
 local sidebar = require("spring-tools.ui.sidebar")
 
-local order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer" }
+local order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events" }
 local views = {
   dashboard = require("spring-tools.ui.views.dashboard"),
   beans = require("spring-tools.ui.views.beans"),
@@ -8,6 +8,7 @@ local views = {
   tests = require("spring-tools.ui.views.tests"),
   config = require("spring-tools.ui.views.config"),
   initializer = require("spring-tools.ui.views.initializer"),
+  events = require("spring-tools.ui.views.events"),
 }
 
 for _, name in ipairs(order) do

@@ -70,6 +70,8 @@ function M.setup_highlights()
     SpringToolsGraphqlMutation = { fg = special_fg, bg = bg },
     SpringToolsGraphqlSubscription = { fg = rainbow[6], bg = bg },
     SpringToolsGraphqlSchema = { fg = dim_fg, bg = bg },
+    SpringToolsScheduled = { fg = rainbow[3], bg = bg },
+    SpringToolsMessaging = { fg = rainbow[4], bg = bg },
     SpringToolsConfigSection = { fg = special_fg, bold = true, bg = bg },
     SpringToolsConfigFile = { fg = title_fg, bold = true, bg = bg },
     SpringToolsParentHeader = { fg = title_fg, bold = true, bg = bg },

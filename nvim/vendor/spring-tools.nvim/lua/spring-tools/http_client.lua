@@ -241,6 +241,10 @@ function M._send_resolved(endpoint, extra_args, path)
     end
   end
 
+  if not utils.cache.data then utils.cache.data = {} end
+  utils.cache.data["last_curl_args:" .. tostring(endpoint.method or "GET") .. " " .. tostring(endpoint.path or "")] = extra_args or ""
+  utils.mark_dirty()
+
   -- Save to history (non-empty, unique args)
   if extra_args ~= "" then
     local cache_key = "curl_args_history"

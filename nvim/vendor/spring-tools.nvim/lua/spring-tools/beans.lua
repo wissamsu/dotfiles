@@ -15,7 +15,7 @@ function M.build_index(dir)
   end
 
   M.beans = {}
-  local cache_key = "bean_index:" .. project_root
+  local cache_key = "bean_index_v2:" .. project_root
 
   if utils.cache.data and utils.cache.data[cache_key] then
     local cached = utils.cache.data[cache_key]
@@ -34,10 +34,22 @@ function M.build_index(dir)
   end
 
   local java_files = utils.find_java_files(project_root)
+  local deps_by_class = {}
+  local annotations_by_class = {}
   for _, file in ipairs(java_files) do
     local mtime = vim.fn.getftime(file)
     local parsed = jp.parse_file(file)
     if not parsed then goto continue end
+
+    for _, t in ipairs(jp.collect_types(parsed)) do
+      if t.name then
+        local raw_deps = jp.collect_dependencies(parsed, t)
+        if raw_deps and #raw_deps > 0 then deps_by_class[t.name] = raw_deps end
+        local names = {}
+        for _, ann in ipairs(t.annotations or {}) do names[#names + 1] = ann.name end
+        annotations_by_class[t.name] = names
+      end
+    end
 
     local beans = jp.find_beans(parsed, file)
     for _, bean in ipairs(beans) do
@@ -47,6 +59,7 @@ function M.build_index(dir)
         file = file,
         line = bean.line,
         mtime = mtime,
+        annotation_names = annotations_by_class[bean.name],
       })
     end
 
@@ -64,6 +77,27 @@ function M.build_index(dir)
 
     parsed:cleanup()
     ::continue::
+  end
+
+  local bean_names = {}
+  for _, bean in ipairs(M.beans) do
+    if bean.type ~= "beans" then bean_names[bean.name] = true end
+  end
+  for _, bean in ipairs(M.beans) do
+    if bean.type ~= "beans" then
+      local deps = {}
+      local seen_deps = {}
+      for _, raw in ipairs(deps_by_class[bean.name] or {}) do
+        for token in tostring(raw):gmatch("[%a_][%w_]*") do
+          if bean_names[token] and token ~= bean.name and not seen_deps[token] then
+            seen_deps[token] = true
+            deps[#deps + 1] = token
+          end
+        end
+      end
+      table.sort(deps)
+      bean.dependencies = deps
+    end
   end
 
   if not utils.cache.data then utils.cache.data = {} end
@@ -156,6 +190,87 @@ function M.explore()
       end
     end,
   }, navigate)
+end
+
+function M.find_dependents(name)
+  local result = {}
+  for _, bean in ipairs(M.beans) do
+    for _, dep in ipairs(bean.dependencies or {}) do
+      if dep == name then
+        result[#result + 1] = bean
+        break
+      end
+    end
+  end
+  return result
+end
+
+function M.find_cycles()
+  local by_name = {}
+  for _, bean in ipairs(M.beans) do
+    if bean.type ~= "beans" then by_name[bean.name] = bean end
+  end
+  local state = {}
+  local cycles = {}
+  local seen_cycle = {}
+
+  local function visit(name, path)
+    if state[name] == 1 then
+      local start = 1
+      for i, n in ipairs(path) do
+        if n == name then start = i; break end
+      end
+      local cycle = {}
+      for i = start, #path do cycle[#cycle + 1] = path[i] end
+      cycle[#cycle + 1] = name
+      local key = table.concat(cycle, "->")
+      if not seen_cycle[key] then
+        seen_cycle[key] = true
+        cycles[#cycles + 1] = cycle
+      end
+      return
+    end
+    if state[name] == 2 or not by_name[name] then return end
+    state[name] = 1
+    path[#path + 1] = name
+    for _, dep in ipairs(by_name[name].dependencies or {}) do
+      visit(dep, path)
+    end
+    table.remove(path)
+    state[name] = 2
+  end
+
+  for name in pairs(by_name) do visit(name, {}) end
+  return cycles
+end
+
+function M.find_unused()
+  local referenced = {}
+  for _, bean in ipairs(M.beans) do
+    for _, dep in ipairs(bean.dependencies or {}) do
+      referenced[dep] = true
+    end
+  end
+  local entry_annotations = {
+    RestController = true, Controller = true, SpringBootApplication = true,
+    Configuration = true, Scheduled = true, KafkaListener = true,
+    RabbitListener = true, JmsListener = true, EventListener = true,
+  }
+  local unused = {}
+  for _, bean in ipairs(M.beans) do
+    if bean.type ~= "beans" and not referenced[bean.name] then
+      local entry = bean.type == "controllers" or bean.type == "configurations"
+      for _, ann in ipairs(bean.annotation_names or {}) do
+        if entry_annotations[ann] then entry = true end
+      end
+      local name = bean.name or ""
+      if not entry and not name:match("Application$") and not name:match("Runner$")
+        and not name:match("Config$") and not name:match("Configuration$") then
+        unused[#unused + 1] = bean
+      end
+    end
+  end
+  return unused
 end
 
 function M.jump_to_bean(name)

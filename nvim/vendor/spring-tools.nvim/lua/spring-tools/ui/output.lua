@@ -321,18 +321,49 @@ function M.store_logs(all_logs)
   M._stored_logs = vim.tbl_map(strip_ansi, all_logs)
 end
 
-function M.append(line)
-  if not buf_is_valid() then return end
+local MAX_OUTPUT_LINES = 8000
+
+local function highlight_line(line_idx, line)
+  for _, lp in ipairs(get_log_patterns()) do
+    local s, e = line:find(lp.pattern, 1, true)
+    if s then
+      vim.api.nvim_buf_set_extmark(M.buf, M.ns, line_idx - 1, s - 1, {
+        end_col = e,
+        hl_group = lp.hl,
+        priority = lp.is_custom and 200 or (lp.hl:find("Log") and 150 or 100),
+      })
+    end
+  end
+end
+
+function M.append_lines(new_lines)
+  if not buf_is_valid() or not new_lines or #new_lines == 0 then return end
   local was_at_bottom = is_at_bottom()
+  local prepared = {}
+  for i, line in ipairs(new_lines) do
+    prepared[i] = " " .. strip_ansi(tostring(line))
+  end
   vim.bo[M.buf].modifiable = true
-  local lines = vim.api.nvim_buf_get_lines(M.buf, 0, -1, false)
-  table.insert(lines, " " .. strip_ansi(tostring(line)))
-  vim.api.nvim_buf_set_lines(M.buf, 0, -1, false, lines)
+  local count = vim.api.nvim_buf_line_count(M.buf)
+  vim.api.nvim_buf_set_lines(M.buf, count, count, false, prepared)
+  -- Trim oldest body lines (preserving the 2-line header) to bound memory.
+  if count + #prepared > MAX_OUTPUT_LINES then
+    local excess = math.min(count + #prepared - MAX_OUTPUT_LINES, math.max(count - 2, 0))
+    vim.api.nvim_buf_set_lines(M.buf, 2, 2 + excess, false, {})
+    count = count - excess
+  end
   vim.bo[M.buf].modifiable = false
-  M.highlight_logs()
+  -- Highlight only the newly added rows (previously re-highlighted everything).
+  for i, line in ipairs(prepared) do
+    highlight_line(count + i, line)
+  end
   if was_at_bottom then
     scroll_to_bottom()
   end
+end
+
+function M.append(line)
+  M.append_lines({ line })
 end
 
 function M.update_from_logs(all_logs, title)

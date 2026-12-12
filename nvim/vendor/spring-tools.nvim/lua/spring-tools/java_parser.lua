@@ -48,6 +48,13 @@ local function is_mapping_anno(name)
   return M.http_methods[name] ~= nil or name == "RequestMapping"
 end
 
+local kp
+
+local function kotlin_parser()
+  kp = kp or require("spring-tools.kotlin_parser")
+  return kp
+end
+
 -- Compile queries once
 local function make_q(pattern)
   local ok, q = pcall(vim.treesitter.query.parse, "java", pattern)
@@ -68,14 +75,23 @@ QUERIES.methods = make_q([[(method_declaration) @method]])
 -- Capture all enum_declaration nodes (can also have annotations)
 QUERIES.enums = make_q([[(enum_declaration) @enum]])
 
+-- Capture all record_declaration nodes
+QUERIES.records = make_q([[(record_declaration) @record]])
+
 -- Shared helper: create a temp buffer and parse Java with TS
 function M.parse_file(file_path)
   local ok, lines = pcall(vim.fn.readfile, file_path)
   if not ok or not lines or #lines == 0 then return nil end
+  if file_path:match("%.kts?$") then
+    return kotlin_parser().parse_lines(lines)
+  end
   return M.parse_lines(lines)
 end
 
-function M.parse_lines(lines)
+function M.parse_lines(lines, filetype)
+  if filetype == "kotlin" or filetype == "kt" then
+    return kotlin_parser().parse_lines(lines)
+  end
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   vim.bo[bufnr].filetype = "java"
@@ -99,6 +115,7 @@ end
 -- Safely get node text
 function M.node_text(node, bufnr)
   if not node then return "" end
+  if node.text then return node.text end
   local ok, text = pcall(vim.treesitter.get_node_text, node, bufnr)
   return ok and text or ""
 end
@@ -140,14 +157,14 @@ function M.get_annotations(modifiers_node, bufnr)
       for j = 0, child:child_count() - 1 do
         local gc = child:child(j)
         if gc and gc:type() == "identifier" then
-          table.insert(annos, { name = M.node_text(gc, bufnr), node = child })
+          table.insert(annos, { name = M.node_text(gc, bufnr), node = child, text = M.node_text(child, bufnr) })
         end
       end
     elseif t == "annotation" then
       for j = 0, child:child_count() - 1 do
         local gc = child:child(j)
         if gc and gc:type() == "identifier" then
-          table.insert(annos, { name = M.node_text(gc, bufnr), node = child })
+          table.insert(annos, { name = M.node_text(gc, bufnr), node = child, text = M.node_text(child, bufnr) })
         end
       end
     end
@@ -167,25 +184,82 @@ function M.get_modifiers(node)
   return nil
 end
 
+local function split_top_level(text, sep)
+  local parts = {}
+  local current = {}
+  local paren, bracket, brace, angle = 0, 0, 0, 0
+  local i = 1
+  local in_str = nil
+  while i <= #text do
+    local ch = text:sub(i, i)
+    if in_str then
+      current[#current + 1] = ch
+      if ch == "\\" then
+        current[#current + 1] = text:sub(i + 1, i + 1)
+        i = i + 2
+      elseif ch == in_str then
+        in_str = nil
+        i = i + 1
+      else
+        i = i + 1
+      end
+    elseif ch == '"' or ch == "'" then
+      in_str = ch
+      current[#current + 1] = ch
+      i = i + 1
+    else
+      if ch == "(" then paren = paren + 1
+      elseif ch == ")" then paren = paren - 1
+      elseif ch == "[" then bracket = bracket + 1
+      elseif ch == "]" then bracket = bracket - 1
+      elseif ch == "{" then brace = brace + 1
+      elseif ch == "}" then brace = brace - 1
+      elseif ch == "<" then angle = angle + 1
+      elseif ch == ">" and angle > 0 then angle = angle - 1 end
+      if ch == sep and paren == 0 and bracket == 0 and brace == 0 and angle == 0 then
+        parts[#parts + 1] = table.concat(current)
+        current = {}
+      else
+        current[#current + 1] = ch
+      end
+      i = i + 1
+    end
+  end
+  parts[#parts + 1] = table.concat(current)
+  return parts
+end
+
+local function first_string(value)
+  if not value then return nil end
+  return value:match('"([^"]*)"') or value:match("'([^']*)'")
+end
+
+local function unwrap_string_or_array(value)
+  if not value then return "" end
+  value = value:gsub("^%s+", ""):gsub("%s+$", "")
+  local s = first_string(value)
+  if s then return s end
+  value = value:gsub("^%[", ""):gsub("%]$", "")
+  return (value:gsub('"', ""):gsub("'", ""))
+end
+
 -- Extract the path string from an annotation that has annotation_argument_list
 -- Handles: @GetMapping("/path"), @RequestMapping(value = "/path"), etc.
 function M.extract_annotation_path(anno_node, bufnr)
   if not anno_node then return "" end
   local text = M.node_text(anno_node, bufnr)
-  -- Simple regex on the annotation text (which is just 1 line)
-  local path = text:match("%((.*)%)")
-  if not path then return "" end
-  path = path:gsub('"', ""):gsub("'", "")
-  path = path:match("^%s*(.-)%s*$")
-  local parts = vim.split(path, ",")
-  for _, part in ipairs(parts) do
-    part = part:gsub("^%s*(.-)%s*$", "%1")
-    if not part:match("=") then
-      return part
-    end
-    local val = part:match("value%s*=%s*(.*)")
-    if val then
-      return val:gsub('"', ""):gsub("'", "")
+  local inner = text:match("%((.*)%)")
+  if not inner then return "" end
+  for _, part in ipairs(split_top_level(inner, ",")) do
+    part = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if part ~= "" then
+      if not part:match("=") then
+        return unwrap_string_or_array(part)
+      end
+      local val = part:match("^value%s*=%s*(.*)$") or part:match("^path%s*=%s*(.*)$")
+      if val then
+        return unwrap_string_or_array(val)
+      end
     end
   end
   return ""
@@ -197,11 +271,10 @@ function M.extract_annotation_method(anno_node, mapping_name, bufnr)
   if mapping_name ~= "RequestMapping" then
     return M.http_methods[mapping_name] or "GET"
   end
-  -- For @RequestMapping, extract method attribute
   local text = M.node_text(anno_node, bufnr)
-  local method_str = text:match("method%s*=%s*RequestMethod%.(%w+)")
+  local method_str = text:match("RequestMethod%.(%w+)")
   if not method_str then
-    method_str = text:match("method%s*=%s*(%w+)")
+    method_str = text:match("method%s*=%s*%[?%s*(%w+)")
   end
   return method_str or "GET"
 end
@@ -214,8 +287,8 @@ function M.extract_annotation_argument(anno_node, arg_name, bufnr)
   local inner = text:match("%((.*)%)")
   if not inner then return nil end
   if arg_name then
-    local named = inner:match(arg_name .. '%s*=%s*"([^"]*)"')
-      or inner:match(arg_name .. "%s*=%s*'([^']*)'")
+    local named = inner:match(arg_name .. "%s*=%s*%[?%s*\"([^\"]*)\"")
+      or inner:match(arg_name .. "%s*=%s*%[?%s*'([^']*)'")
     if named then return named end
   end
   return inner:match('^%s*"([^"]*)"') or inner:match("^%s*'([^']*)'")
@@ -254,6 +327,7 @@ end
 -- Collect all type declarations (class, interface, enum) from a parsed file
 function M.collect_types(parsed)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().collect_types(parsed) end
   local types = {}
   local bufnr = parsed.bufnr
 
@@ -282,13 +356,37 @@ function M.collect_types(parsed)
   for id, node in QUERIES.enums:iter_captures(parsed.root, bufnr, 0, -1) do
     add_type(node)
   end
+  if QUERIES.records then
+    for id, node in QUERIES.records:iter_captures(parsed.root, bufnr, 0, -1) do
+      add_type(node)
+    end
+  end
 
   return types
 end
 
 -- Collect all method declarations from a parsed file
+local function modifiers_info(node, bufnr)
+  return {
+    private = M.has_modifier(node, bufnr, "private"),
+    static = M.has_modifier(node, bufnr, "static"),
+    override = false,
+  }
+end
+
+local function method_name(node, bufnr)
+  for i = 0, node:child_count() - 1 do
+    local child = node:child(i)
+    if child and child:type() == "identifier" then
+      return M.node_text(child, bufnr)
+    end
+  end
+  return nil
+end
+
 function M.collect_methods(parsed, parent_type)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().collect_methods(parsed, parent_type) end
   local bufnr = parsed.bufnr
   local methods = {}
 
@@ -296,17 +394,11 @@ function M.collect_methods(parsed, parent_type)
     for id, node in QUERIES.methods:iter_captures(parsed.root, bufnr, 0, -1) do
       local mods = M.get_modifiers(node)
       local annos = mods and M.get_annotations(mods, bufnr) or {}
-      local name = nil
-      for i = 0, node:child_count() - 1 do
-        local child = node:child(i)
-        if child and child:type() == "identifier" then
-          name = M.node_text(child, bufnr)
-          break
-        end
-      end
+      local name = method_name(node, bufnr)
       local sr, sc, er, ec = node:range()
       local parent, parent_kind = M.get_parent_type_decl(node)
       local parent_name = parent and M.get_type_name(parent, bufnr) or ""
+      local text = M.node_text(node, bufnr)
       table.insert(methods, {
         node = node,
         name = name,
@@ -314,6 +406,9 @@ function M.collect_methods(parsed, parent_type)
         annotations = annos,
         parent_name = parent_name,
         parent_kind = parent_kind,
+        text = text,
+        params = M.parse_params_text(text, "java"),
+        modifiers = modifiers_info(node, bufnr),
       })
     end
   else
@@ -330,15 +425,9 @@ function M.collect_methods(parsed, parent_type)
     for id, node in QUERIES.methods:iter_captures(class_body, bufnr, 0, -1) do
       local mods = M.get_modifiers(node)
       local annos = mods and M.get_annotations(mods, bufnr) or {}
-      local name = nil
-      for i = 0, node:child_count() - 1 do
-        local child = node:child(i)
-        if child and child:type() == "identifier" then
-          name = M.node_text(child, bufnr)
-          break
-        end
-      end
+      local name = method_name(node, bufnr)
       local sr, sc, er, ec = node:range()
+      local text = M.node_text(node, bufnr)
       table.insert(methods, {
         node = node,
         name = name,
@@ -346,6 +435,9 @@ function M.collect_methods(parsed, parent_type)
         annotations = annos,
         parent_name = parent_type.name,
         parent_kind = parent_type.kind,
+        text = text,
+        params = M.parse_params_text(text, "java"),
+        modifiers = modifiers_info(node, bufnr),
       })
     end
   end
@@ -357,6 +449,7 @@ end
 -- (excludes methods of nested/anonymous classes)
 function M.collect_direct_methods(parsed, parent_type)
   if not parsed or not parent_type then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().collect_direct_methods(parsed, parent_type) end
   local bufnr = parsed.bufnr
   local class_body = nil
   for i = 0, parent_type.node:child_count() - 1 do
@@ -374,15 +467,9 @@ function M.collect_direct_methods(parsed, parent_type)
     if child and child:type() == "method_declaration" then
       local mods = M.get_modifiers(child)
       local annos = mods and M.get_annotations(mods, bufnr) or {}
-      local name = nil
-      for j = 0, child:child_count() - 1 do
-        local gc = child:child(j)
-        if gc and gc:type() == "identifier" then
-          name = M.node_text(gc, bufnr)
-          break
-        end
-      end
+      local name = method_name(child, bufnr)
       local sr = child:range()
+      local text = M.node_text(child, bufnr)
       table.insert(methods, {
         node = child,
         name = name,
@@ -390,6 +477,9 @@ function M.collect_direct_methods(parsed, parent_type)
         annotations = annos,
         parent_name = parent_type.name,
         parent_kind = parent_type.kind,
+        text = text,
+        params = M.parse_params_text(text, "java"),
+        modifiers = modifiers_info(child, bufnr),
       })
     end
   end
@@ -399,6 +489,7 @@ end
 -- Check if a parsed Java file contains @SpringBootApplication
 function M.has_spring_boot_application(parsed)
   if not parsed then return false end
+  if parsed.language == "kotlin" then return kotlin_parser().has_spring_boot_application(parsed) end
   local types = M.collect_types(parsed)
   for _, t in ipairs(types) do
     for _, ann in ipairs(t.annotations) do
@@ -414,6 +505,7 @@ end
 -- Returns: list of { name, type (category), line, file, annotations }
 function M.find_beans(parsed, file_path)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_beans(parsed, file_path) end
   local beans = {}
   local types = M.collect_types(parsed)
   for _, t in ipairs(types) do
@@ -437,6 +529,7 @@ end
 -- Returns: list of { name, parent (class name), line, file }
 function M.find_bean_methods(parsed, file_path)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_bean_methods(parsed, file_path) end
   local bean_methods = {}
   local methods = M.collect_methods(parsed)
   for _, m in ipairs(methods) do
@@ -458,6 +551,7 @@ end
 -- Returns: list of { method (HTTP), path, file, line, method_name }
 function M.find_endpoints(parsed, file_path)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_endpoints(parsed, file_path) end
   local bufnr = parsed.bufnr
   local endpoints = {}
 
@@ -494,6 +588,7 @@ function M.find_endpoints(parsed, file_path)
             file = file_path,
             line = m.line,
             method_name = m.name,
+            details = M.build_endpoint_details(m, "java"),
           })
         end
       end
@@ -517,6 +612,7 @@ end
 -- Returns: list of { protocol, service, full_service, rpc, method, path, file, line, method_name, type_name }
 function M.find_grpc_services(parsed, file_path)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_grpc_services(parsed, file_path) end
   local bufnr = parsed.bufnr
   local endpoints = {}
 
@@ -585,6 +681,7 @@ end
 -- Returns: list of { protocol, operation, name, file, line, method_name, type_name, annotation }
 function M.find_graphql_operations(parsed, file_path)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_graphql_operations(parsed, file_path) end
   local bufnr = parsed.bufnr
   local operations = {}
 
@@ -621,6 +718,7 @@ end
 -- Returns: list of { name, line }
 function M.find_test_methods_in_file(parsed)
   if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_test_methods_in_file(parsed) end
   local test_methods = {}
   local methods = M.collect_methods(parsed)
 
@@ -654,6 +752,7 @@ end
 -- Extract class name from parsed file
 function M.find_class_name(parsed)
   if not parsed then return nil end
+  if parsed.language == "kotlin" then return kotlin_parser().find_class_name(parsed) end
   local types = M.collect_types(parsed)
   if #types > 0 then return types[1].name end
   return nil
@@ -662,6 +761,7 @@ end
 -- Extract package name from parsed file
 function M.find_package_name(parsed)
   if not parsed then return nil end
+  if parsed.language == "kotlin" then return kotlin_parser().find_package_name(parsed) end
   local bufnr = parsed.bufnr
   local q = vim.treesitter.query.parse("java", [[
   (package_declaration (scoped_identifier) @pkg)
@@ -675,6 +775,7 @@ end
 -- Find the @Test method at a specific line (for run_current_test)
 function M.find_test_method_at_line(parsed, line)
   if not parsed then return nil end
+  if parsed.language == "kotlin" then return kotlin_parser().find_test_method_at_line(parsed, line) end
   local methods = M.collect_methods(parsed)
   for _, m in ipairs(methods) do
     local sr, sc, er, ec = m.node:range()
@@ -699,6 +800,7 @@ end
 -- Get the method name that's at or immediately following a @Test annotation at a given line
 function M.get_test_method_at_or_after(parsed, line)
   if not parsed then return nil end
+  if parsed.language == "kotlin" then return kotlin_parser().get_test_method_at_or_after(parsed, line) end
   local methods = M.collect_methods(parsed)
   local found = nil
   for _, m in ipairs(methods) do
@@ -712,6 +814,263 @@ function M.get_test_method_at_or_after(parsed, line)
     if m.line >= line and found then break end
   end
   return found
+end
+
+local function strip_param_annotations(segment)
+  local annos = {}
+  local rest = segment
+  while true do
+    local stripped = rest:gsub("^%s+", "")
+    local name, after = stripped:match("^@([%a_][%w_%.]*)()")
+    if not name then break end
+    local args, next_pos = nil, after
+    local args_rest = stripped:sub(after)
+    local ws = args_rest:match("^(%s*)")
+    local open_ch = args_rest:sub(#ws + 1, #ws + 1)
+    if open_ch == "(" then
+      local open_pos = #ws + 1
+      local depth = 0
+      local i = open_pos
+      local in_str = nil
+      local close_pos = nil
+      while i <= #stripped do
+        local ch = stripped:sub(i, i)
+        if in_str then
+          if ch == "\\" then i = i + 2 else
+            if ch == in_str then in_str = nil end
+            i = i + 1
+          end
+        elseif ch == '"' or ch == "'" then
+          in_str = ch; i = i + 1
+        elseif ch == "(" then depth = depth + 1; i = i + 1
+        elseif ch == ")" then
+          depth = depth - 1
+          if depth == 0 then close_pos = i; break end
+          i = i + 1
+        else
+          i = i + 1
+        end
+      end
+      if close_pos then
+        args = stripped:sub(open_pos, close_pos)
+        next_pos = close_pos + 1
+      end
+    end
+    annos[#annos + 1] = { name = name, text = "@" .. name .. (args or "") }
+    rest = stripped:sub(next_pos)
+  end
+  return annos, rest
+end
+
+function M.parse_params_text(text, language)
+  if not text then return {} end
+  -- Candidate '(' positions: the method's parameter list is the first paren
+  -- group whose contents parse as parameters (annotation args come first).
+  local pos = 1
+  while true do
+    local open_pos = text:find("(", pos, true)
+    if not open_pos then return {} end
+    local depth = 0
+    local in_str = nil
+    local close_pos = nil
+    local i = open_pos
+    while i <= #text do
+      local ch = text:sub(i, i)
+      if in_str then
+        if ch == "\\" then i = i + 2 else
+          if ch == in_str then in_str = nil end
+          i = i + 1
+        end
+      elseif ch == '"' or ch == "'" then
+        in_str = ch; i = i + 1
+      elseif ch == "(" then depth = depth + 1; i = i + 1
+      elseif ch == ")" then
+        depth = depth - 1
+        if depth == 0 then close_pos = i; break end
+        i = i + 1
+      else
+        i = i + 1
+      end
+    end
+    if not close_pos then return {} end
+    local inner = text:sub(open_pos + 1, close_pos - 1)
+    local params = {}
+    for _, segment in ipairs(split_top_level(inner, ",")) do
+      local annos, rest = strip_param_annotations(segment)
+      rest = rest:gsub("^%s+", ""):gsub("%s+$", "")
+      if rest ~= "" then
+        rest = rest:gsub("^final%s+", "")
+        local pname, ptype
+        if language == "kotlin" then
+          rest = rest:gsub("^%f[%w](val|var)%s+", "")
+          pname, ptype = rest:match("^([%a_][%w_]*)%s*:%s*(.+)$")
+        end
+        if not pname then
+          local tt, nn = rest:match("^(.+)%s+([%a_][%w_]*)$")
+          if tt and nn then
+            ptype = tt
+            pname = nn
+          end
+        end
+        if pname then
+          ptype = ptype and ptype:gsub("%?$", "") or nil
+          params[#params + 1] = {
+            name = pname,
+            type = ptype,
+            annotations = annos,
+          }
+        end
+      end
+    end
+    if #params > 0 then return params end
+    -- Empty params (e.g. `list()`) - if the token before '(' is an identifier
+    -- preceded by a return type / fun, this is the real list; keep scanning
+    -- only when there could be a later group with params.
+    pos = close_pos + 1
+    if not text:sub(pos):find("(", 1, true) then return params end
+  end
+end
+
+function M.build_endpoint_details(method, language)
+  local details = {
+    params = {},
+    consumes = {},
+    produces = {},
+    roles = {},
+    request_body = nil,
+    path_vars = {},
+    request_params = {},
+  }
+  if not method then return details end
+  for _, p in ipairs(method.params or {}) do
+    local entry = {
+      name = p.name,
+      type = p.type,
+      annotations = {},
+    }
+    for _, ann in ipairs(p.annotations or {}) do
+      entry.annotations[#entry.annotations + 1] = ann.name
+      if ann.name == "RequestBody" then
+        details.request_body = p.type
+      elseif ann.name == "PathVariable" then
+        details.path_vars[#details.path_vars + 1] = p.name
+      elseif ann.name == "RequestParam" then
+        details.request_params[#details.request_params + 1] = p.name
+      end
+    end
+    details.params[#details.params + 1] = entry
+  end
+  for _, ann in ipairs(method.annotations or {}) do
+    local text = ann.text or M.node_text(ann.node, method.bufnr)
+    if ann.name == "Consumes" or ann.name:match("Mapping") then
+      for _, v in ipairs(split_top_level(text:match("%((.*)%)") or "", ",")) do
+        if v:find("consumes") or ann.name == "Consumes" then
+          for str in v:gmatch('"([^"]*)"') do details.consumes[#details.consumes + 1] = str end
+        end
+      end
+    end
+    if ann.name == "Produces" or ann.name:match("Mapping") then
+      for _, v in ipairs(split_top_level(text:match("%((.*)%)") or "", ",")) do
+        if v:find("produces") or ann.name == "Produces" then
+          for str in v:gmatch('"([^"]*)"') do details.produces[#details.produces + 1] = str end
+        end
+      end
+    end
+    if ann.name == "PreAuthorize" or ann.name == "Secured"
+      or ann.name == "RolesAllowed" or ann.name == "PostAuthorize" then
+      for str in text:gmatch('"([^"]*)"') do
+        details.roles[#details.roles + 1] = str
+      end
+    end
+  end
+  return details
+end
+
+function M.collect_fields(parsed, type)
+  if not parsed or not type then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().collect_fields(parsed, type) end
+  local fields = {}
+  local bufnr = parsed.bufnr
+  local body = nil
+  if not body then
+    for i = 0, type.node:child_count() - 1 do
+      local child = type.node:child(i)
+      if child and (child:type() == "class_body" or child:type() == "record_body"
+        or child:type() == "interface_body" or child:type() == "enum_body") then
+        body = child
+        break
+      end
+    end
+  end
+  if not body then return fields end
+  local mod_re = "^(public|private|protected|static|final|volatile|transient)%s+"
+  for i = 0, body:child_count() - 1 do
+    local child = body:child(i)
+    if child and child:type() == "field_declaration" then
+      local mods = M.get_modifiers(child)
+      local annos = mods and M.get_annotations(mods, bufnr) or {}
+      local text = M.node_text(child, bufnr) or ""
+      local _, rest = strip_param_annotations(text)
+      rest = rest:gsub("^%s+", "")
+      local stripped = true
+      while stripped do
+        stripped = false
+        local new_rest = rest:gsub(mod_re, "")
+        if new_rest ~= rest then rest = new_rest; stripped = true end
+      end
+      rest = rest:gsub("%s*;%s*$", "")
+      local base_type = nil
+      for _, decl in ipairs(split_top_level(rest, ",")) do
+        decl = decl:gsub("^%s+", ""):gsub("%s+$", "")
+        local init_pos = decl:find("%s*=")
+        local lhs = init_pos and decl:sub(1, init_pos - 1) or decl
+        lhs = lhs:gsub("%s+$", "")
+        local ftype, fname = lhs:match("^(.+)%s+([%a_][%w_]*)$")
+        if fname then
+          if not base_type then base_type = ftype end
+          local sr = child:range()
+          fields[#fields + 1] = {
+            name = fname,
+            type = base_type,
+            annotations = annos,
+            line = sr + 1,
+          }
+        end
+      end
+    elseif child and child:type() == "constructor_declaration" then
+      local text = M.node_text(child, bufnr)
+      for _, pp in ipairs(M.parse_params_text(text, "java")) do
+        fields[#fields + 1] = {
+          name = pp.name,
+          type = pp.type,
+          annotations = pp.annotations,
+          constructor = true,
+        }
+      end
+    end
+  end
+  -- Records: components are fields (record_declaration has no body children in some grammars)
+  if #fields == 0 and type.kind == "record_declaration" then
+    local text = M.node_text(type.node, bufnr) or ""
+    for _, pp in ipairs(M.parse_params_text(text, "java")) do
+      fields[#fields + 1] = { name = pp.name, type = pp.type, annotations = pp.annotations, line = type.line }
+    end
+  end
+  return fields
+end
+
+function M.collect_dependencies(parsed, type)
+  if not parsed or not type then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().collect_dependencies(parsed, type) end
+  local deps = {}
+  local seen = {}
+  for _, field in ipairs(M.collect_fields(parsed, type)) do
+    if field.type and not seen[field.type] then
+      seen[field.type] = true
+      deps[#deps + 1] = field.type
+    end
+  end
+  return deps
 end
 
 return M

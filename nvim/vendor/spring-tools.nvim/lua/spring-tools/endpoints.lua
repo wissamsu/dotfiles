@@ -8,6 +8,9 @@ local M = {}
 M.endpoints = {}
 M.grpc_endpoints = {}
 M.graphql_endpoints = {}
+M.runtime_endpoints = {}
+M.runtime_grpc = {}
+M.runtime_graphql = {}
 
 local grpc_method_order = { UNARY = 1, SERVER_STREAM = 2, CLIENT_STREAM = 3, BIDI_STREAM = 4 }
 local graphql_operation_order = { QUERY = 1, MUTATION = 2, SUBSCRIPTION = 3, SCHEMA = 4, DATA = 5 }

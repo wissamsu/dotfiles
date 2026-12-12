@@ -98,7 +98,7 @@ function M.remove_project(root)
       end)
       local state = require("spring-tools.core.state")
       state.set_projects(M.projects, M.workspace_root)
-      local cache_prefixes = { "bean_index:", "endpoint_index:", "endpoint_index_v2:", "config_index_v2:", "test_index:", "mvn_dynamic_goals:", "gradle_tasks:", "auto_restart:", "auto_clean:", "recent_cmds:" }
+      local cache_prefixes = { "bean_index:", "bean_index_v2:", "endpoint_index:", "endpoint_index_v2:", "config_index_v2:", "config_index:", "config_metadata_v1:", "events_index_v1:", "sample_index_v1:", "test_index:", "mvn_dynamic_goals:", "gradle_tasks:", "auto_restart:", "auto_clean:", "recent_cmds:", "profile:" }
       for _, pfx in ipairs(cache_prefixes) do
         local key = pfx .. root
         if utils.cache.data and utils.cache.data[key] ~= nil then
