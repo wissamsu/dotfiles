@@ -31,6 +31,7 @@ M.defaults = {
       switch_events = "7",
       switch_actuator = "8",
       switch_data = "9",
+      switch_eureka = "0",
       tab_next = "l",
       tab_prev = "h",
       show_help = "?",
@@ -53,6 +54,13 @@ M.defaults = {
     base_url = nil,        -- e.g. "http://localhost:8080" or a remote https URL
     profiles = {},         -- { staging = "https://staging.example.com", prod = "https://..." }
     timeout = 10,          -- seconds
+    poll_seconds = 2,      -- auto-refresh while the Actuator tab is visible (0 = off)
+    auth_profile = nil,    -- http_client.auth_profiles name sent as Authorization (e.g. "dev")
+  },
+  eureka = {
+    url = nil,             -- Eureka server base, e.g. "http://localhost:8761/eureka" (nil = from application.yaml)
+    timeout = 10,          -- seconds
+    poll_seconds = 1,      -- auto-refresh while the Eureka tab is visible (0 = off)
   },
   http_client = {
     -- .env files (relative to project root) used for {{var}} / ${var} substitution

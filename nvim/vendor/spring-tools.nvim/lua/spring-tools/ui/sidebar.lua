@@ -13,7 +13,7 @@ M.selected_row = nil
 M.views = {}
 M.ns = vim.api.nvim_create_namespace("spring_tools_sidebar")
 
-M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events", "actuator", "data" }
+M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events", "actuator", "data", "eureka" }
 M.tab_labels = {
   dashboard = "Dashboard",
   beans = "Beans",
@@ -24,6 +24,7 @@ M.tab_labels = {
   events = "Events",
   actuator = "Actuator",
   data = "Data",
+  eureka = "Eureka",
 }
 
 -- Short labels shown under each tab number in the tab grid.
@@ -37,6 +38,7 @@ M.tab_short_labels = {
   events = "Evts",
   actuator = "Actr",
   data = "Data",
+  eureka = "Eurka",
 }
 
 -- Sidebar keymap option that selects each tab (displayed as its number).
@@ -50,6 +52,7 @@ M.tab_keymap_names = {
   events = "switch_events",
   actuator = "switch_actuator",
   data = "switch_data",
+  eureka = "switch_eureka",
 }
 
 local function buf_is_valid()
@@ -109,8 +112,16 @@ function M.get_view()
   return M.views[M.view]
 end
 
+-- Views may release per-view resources (timers, jobs) when hidden.
+local function notify_hidden(name)
+  local v = name and M.views[name]
+  if v and v.on_hide then pcall(v.on_hide, v) end
+end
+M._notify_hidden = notify_hidden
+
 function M.switch_view(name)
   if not M.views[name] then return end
+  if name ~= M.view then notify_hidden(M.view) end
   M.view = name
   M.selected = 1
   M.refresh()
@@ -160,6 +171,7 @@ function M.open()
     group = group,
     callback = function(args)
       if tonumber(args.match) == M.win and not M._closing then
+        notify_hidden(M.view)
         close_output_panel()
       end
     end,
@@ -200,6 +212,7 @@ end
 function M.close()
   if M._closing then return end
   M._closing = true
+  notify_hidden(M.view)
   close_output_panel()
   if win_is_valid() then
     pcall(vim.api.nvim_win_close, M.win, true)
@@ -383,6 +396,9 @@ function M.setup_keymaps()
   end
   if km.switch_data then
     bmap(km.switch_data, [[:lua require('spring-tools.ui.sidebar').switch_view('data')<CR>]])
+  end
+  if km.switch_eureka then
+    bmap(km.switch_eureka, [[:lua require('spring-tools.ui.sidebar').switch_view('eureka')<CR>]])
   end
   if km.tab_next then
     bmap(km.tab_next, [[:lua require('spring-tools.ui.sidebar').tab_next()<CR>]])

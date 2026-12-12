@@ -240,6 +240,20 @@ function M.setup()
     end
   end, { nargs = "?", desc = "Set Actuator base URL (or pick a configured profile)" })
 
+  -- Eureka discovery -----------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringEureka", function(opts)
+    if opts.args ~= nil and opts.args ~= "" then
+      require("spring-tools.config").options.eureka.url = opts.args
+      local v = require("spring-tools.ui.views.eureka")
+      v._fetched = nil
+      v.refresh()
+    end
+    M.open_sidebar("eureka")
+  end, { nargs = "?", desc = "Open Eureka discovery view (optional server URL)" })
+  vim.api.nvim_create_user_command("SpringEurekaRefresh", function()
+    require("spring-tools.ui.views.eureka").refresh()
+  end, { desc = "Refetch Eureka applications" })
+
   -- Debugging ------------------------------------------------------------------
   vim.api.nvim_create_user_command("SpringDebug", function()
     require("spring-tools.debug_launch").debug_main()

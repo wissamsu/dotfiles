@@ -32,6 +32,41 @@ function M.base_url(root, port, profile)
   return base, false
 end
 
+--- curl -H args from actuator.auth_profile (or opts.auth_profile), reusing
+--- http_client.auth_profiles + .env lookup from spring-tools.http_env.
+--- Returns {} when no profile is configured.
+local function auth_args(root, opts)
+  opts = opts or {}
+  local profile = opts.auth_profile
+    or (config.options.actuator and config.options.actuator.auth_profile)
+  if not profile then return {} end
+  local ok, http_env = pcall(require, "spring-tools.http_env")
+  if not ok then return {} end
+  local headers, err = http_env.auth_headers(profile, http_env.load_env(root))
+  if not headers then
+    utils.notify("Actuator auth: " .. tostring(err), vim.log.levels.WARN)
+    return {}
+  end
+  local args = {}
+  for _, h in ipairs(headers) do
+    args[#args + 1] = "-H"
+    args[#args + 1] = h
+  end
+  return args
+end
+M._auth_args = auth_args
+
+local HTTP_MARKER = "__ST_HTTP__:"
+
+local function split_http_code(body)
+  local code = tostring(body or ""):match("\n" .. HTTP_MARKER .. "(%d+)%s*$")
+  if code then
+    return tonumber(code), (body:gsub("\n" .. HTTP_MARKER .. "%d+%s*$", ""))
+  end
+  return nil, body
+end
+M._split_http_code = split_http_code
+
 local function parse_predicate(predicate)
   local methods = {}
   local prefix = predicate:match("^{([^%[]*)%[")
@@ -89,10 +124,11 @@ function M.get(root, path, cb, opts)
   local base = M.base_url(root, opts.port, opts.profile)
   local url = base .. path
   local stdout, stderr = {}, {}
-  utils.job_start({
-    "curl", "-s", "--connect-timeout", "3", "--max-time", tostring(opts.timeout or 10),
-    url,
-  }, {
+  local cmd = { "curl", "-s", "--connect-timeout", "3", "--max-time", tostring(opts.timeout or 10),
+    "-w", "\n" .. HTTP_MARKER .. "%{http_code}" }
+  for _, a in ipairs(auth_args(root, opts)) do cmd[#cmd + 1] = a end
+  cmd[#cmd + 1] = url
+  utils.job_start(cmd, {
     on_stdout = function(_, data)
       for _, line in ipairs(data or {}) do stdout[#stdout + 1] = line end
     end,
@@ -101,7 +137,11 @@ function M.get(root, path, cb, opts)
     end,
     on_exit = function(_, code)
       vim.schedule(function()
-        local body = table.concat(stdout, "\n")
+        local http_code, body = split_http_code(table.concat(stdout, "\n"))
+        if http_code and http_code >= 400 then
+          cb(nil, "HTTP " .. http_code .. " for " .. url, body)
+          return
+        end
         if code ~= 0 then
           cb(nil, "curl exited " .. code .. " for " .. url .. ((#stderr > 0) and (" -- " .. stderr[1]) or ""), body)
           return
@@ -118,18 +158,28 @@ end
 function M.request(root, method, path, body, cb, opts)
   opts = opts or {}
   local base = M.base_url(root, opts.port, opts.profile)
+  local url = base .. path
   local cmd = { "curl", "-s", "--connect-timeout", "3", "--max-time", tostring(opts.timeout or 10),
-    "-X", method, base .. path }
+    "-w", "\n" .. HTTP_MARKER .. "%{http_code}", "-X", method }
   if body ~= nil then
     table.insert(cmd, "-H"); table.insert(cmd, "Content-Type: application/json")
     table.insert(cmd, "--data-raw"); table.insert(cmd, vim.json.encode(body))
   end
+  for _, a in ipairs(auth_args(root, opts)) do cmd[#cmd + 1] = a end
+  cmd[#cmd + 1] = url
   local stdout = {}
   utils.job_start(cmd, {
     on_stdout = function(_, data) for _, l in ipairs(data or {}) do stdout[#stdout + 1] = l end end,
     on_exit = function(_, code)
       vim.schedule(function()
-        if cb then cb(code == 0, code ~= 0 and ("request failed (" .. code .. ")") or nil, table.concat(stdout, "\n")) end
+        local http_code, body = split_http_code(table.concat(stdout, "\n"))
+        if cb then
+          if http_code and http_code >= 400 then
+            cb(false, "HTTP " .. http_code .. " for " .. url, body)
+          else
+            cb(code == 0, code ~= 0 and ("request failed (" .. code .. ")") or nil, body)
+          end
+        end
       end)
     end,
   })
@@ -413,7 +463,10 @@ end
 --- Download heap dump (binary) to `dest` via curl -o. cb(ok, err)
 function M.heapdump(root, dest, cb, profile)
   local base = M.base_url(root, nil, profile)
-  utils.job_start({ "curl", "-s", "--max-time", "120", "-o", dest, base .. "/actuator/heapdump" }, {
+  local cmd = { "curl", "-s", "--max-time", "120", "-o", dest }
+  for _, a in ipairs(auth_args(root, {})) do cmd[#cmd + 1] = a end
+  cmd[#cmd + 1] = base .. "/actuator/heapdump"
+  utils.job_start(cmd, {
     on_exit = function(_, code)
       vim.schedule(function()
         if cb then cb(code == 0, code ~= 0 and ("heapdump download failed (" .. code .. ")") or nil) end

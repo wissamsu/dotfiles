@@ -1,4 +1,5 @@
 local live = require("spring-tools.actuator_live")
+local config = require("spring-tools.config")
 local project = require("spring-tools.project")
 local sidebar = require("spring-tools.ui.sidebar")
 local utils = require("spring-tools.utils")
@@ -48,6 +49,29 @@ local function is_multi()
   return #workspace_roots() > 1
 end
 
+local function poll_seconds()
+  local p = config.options.actuator and config.options.actuator.poll_seconds
+  if type(p) == "number" then return p end
+  return 2
+end
+
+--- Best-known display status for a slot: actuator health status when
+--- reachable; otherwise derived from the health error — an HTTP response
+--- (401/403/404…) proves the process is responding on the right port/path
+--- ("401"), connection-refused means DOWN. No security change needed just
+--- to tell running services from stopped ones.
+local function display_status(slot)
+  if not slot then return nil end
+  local st = slot.data and slot.data.health and slot.data.health.status
+  if st then return st end
+  local err = tostring((slot.errors and slot.errors.health) or "")
+  local code = err:match("^HTTP (%d+)")
+  if code then return code end
+  if err:find("curl exited 7", 1, true) then return "DOWN" end
+  return nil
+end
+M._display_status = display_status
+
 local function status_hl(status)
   if status == "UP" then return "SpringToolsRunning" end
   if status == "DOWN" or status == "OUT_OF_SERVICE" then return "SpringToolsError" end
@@ -56,12 +80,13 @@ end
 
 function M.header()
   if is_multi() then
-    local up, down, unknown = 0, 0, 0
+    local up, down, auth, unknown = 0, 0, 0, 0
     for _, info in ipairs(workspace_roots()) do
       local slot = M._by_root and M._by_root[info.root]
-      local st = slot and slot.data and slot.data.health and slot.data.health.status
+      local st = display_status(slot)
       if st == "UP" then up = up + 1
       elseif st == "DOWN" or st == "OUT_OF_SERVICE" then down = down + 1
+      elseif st == "401" or st == "403" then auth = auth + 1
       else unknown = unknown + 1 end
     end
     local status = M.loading and "loading…" or "not fetched — press R"
@@ -71,19 +96,23 @@ function M.header()
         { "   health: ", "SpringToolsDim" },
         { up .. " UP   ", "SpringToolsRunning" },
         { down .. " DOWN   ", "SpringToolsError" },
+        { auth .. " auth   ", "SpringToolsLogWarn" },
         { unknown .. " unknown   ", "SpringToolsLogWarn" },
         { "(" .. status .. ")", "SpringToolsDim" },
+        { poll_seconds() > 0 and ("  ↻ " .. tostring(poll_seconds()) .. "s") or "", "SpringToolsDim" },
       } },
     }
   end
   local h = M.data.health
-  local status = h and h.status or (M.loading and "loading…" or "not fetched — press R")
+  local status = display_status({ data = M.data, errors = M.errors })
+    or (M.loading and "loading…" or "not fetched — press R")
   return {
     { "Actuator Live", "SpringToolsHeader" },
     { segments = {
       { "   health: ", "SpringToolsDim" },
       { tostring(status) .. "   ", status_hl(status) },
       { "base: " .. live.base_url(root()), "SpringToolsDim" },
+      { poll_seconds() > 0 and ("   ↻ " .. tostring(poll_seconds()) .. "s") or "", "SpringToolsDim" },
     } },
   }
 end
@@ -132,7 +161,9 @@ local function fetch_root(r, slot, gen, finish)
   live.health(r, nil, function(status, details, components)
     if gen ~= M._gen then return end
     slot.data.health = { status = status, details = details, components = components }
-    slot.errors.health = components == nil and status or nil
+    -- On failure live.health passes (nil, err); on success without details
+    -- (show-details off) status is set and components nil — not an error.
+    slot.errors.health = (status == nil) and tostring(details) or nil
     pending = pending - 1
     if pending <= 0 and finish then finish() end
     if sidebar.win and sidebar.view == "actuator" then sidebar.refresh() end
@@ -222,8 +253,9 @@ local function build_project_items(slot, proj_root, level, suffix)
       hentries[#hentries + 1] = { type = "health", label = "  " .. c.name .. "  " .. c.status, component = c, _pad = health_pad }
     end
   end
-  section(M.items, "health", "Health: " .. (d.health and d.health.status or "?"), hentries,
-    { status = d.health and d.health.status or "?", count = #hentries }, ctx)
+  local health_status = display_status(slot) or "?"
+  section(M.items, "health", "Health: " .. health_status, hentries,
+    { status = health_status, count = #hentries }, ctx)
 
   -- Beans (live) + static/live diff
   local bentries = {}
@@ -326,11 +358,10 @@ function M:load_items()
       local psk = "proj:" .. info.root
       if sections.collapsed[psk] == nil then sections.collapsed[psk] = false end
       local collapsed = sections:is_collapsed(psk)
-      local health = slot.data and slot.data.health
       M.items[#M.items + 1] = {
         type = "project_header", section_key = psk, label = info.name,
         project_root = info.root, collapsed = collapsed, _indent = 0,
-        status = health and health.status or nil,
+        status = display_status(slot),
         base = live.base_url(info.root),
       }
       if not collapsed then
@@ -584,6 +615,38 @@ function M:on_activate(idx)
   end
 end
 
+-- Auto-poll while visible: actuator.poll_seconds (default 2, 0 = off).
+-- Ticks are skipped while a fetch is in flight; stopped via on_hide
+-- (sidebar switch/close) so no polling happens in the background.
+M._poll_seconds = poll_seconds
+
+function M._stop_poll()
+  if M._poll_timer then
+    pcall(function() M._poll_timer:stop(); M._poll_timer:close() end)
+    M._poll_timer = nil
+  end
+end
+
+function M._start_poll()
+  M._stop_poll()
+  local secs = poll_seconds()
+  if secs <= 0 then return end
+  local timer = vim.uv.new_timer()
+  if not timer then return end
+  M._poll_timer = timer
+  timer:start(math.floor(secs * 1000), math.floor(secs * 1000), function()
+    vim.schedule(function()
+      if sidebar.win and sidebar.view == "actuator" and not M.loading then
+        M.refresh_all()
+      end
+    end)
+  end)
+end
+
+function M:on_hide()
+  M._stop_poll()
+end
+
 -- The sidebar's global R refresh only re-renders; refetch live data too.
 local orig_load = M.load_items
 function M:load_items()
@@ -591,6 +654,7 @@ function M:load_items()
     M._fetched = true
     vim.schedule(function() M.refresh_all() end)
   end
+  if not M._poll_timer then M._start_poll() end
   return orig_load(self)
 end
 

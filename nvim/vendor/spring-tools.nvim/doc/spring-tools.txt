@@ -77,6 +77,8 @@ Core:
   :SpringActuator              Live Actuator console              *SpringActuator*
   :SpringActuatorRefresh       Refetch live Actuator sections     *SpringActuatorRefresh*
   :SpringActuatorProfile [p|url]  Actuator base URL / remote profile *SpringActuatorProfile*
+  :SpringEureka [url]          Eureka discovery view (instances)  *SpringEureka*
+  :SpringEurekaRefresh         Refetch Eureka applications        *SpringEurekaRefresh*
   :SpringDebug                 Debug main class (nvim-dap)        *SpringDebug*
   :SpringDebugTest[Method]     Debug test class/method            *SpringDebugTest*
   :SpringDebugAttach           Attach to remote JVM (JDWP)        *SpringDebugAttach*
@@ -135,8 +137,15 @@ Actuator    Live console: health components, live beans (+static diff),
             conditions, env, configprops, loggers (set/reset), metrics
             (detail + sparkline), caches (clear), gateway routes,
             scheduled tasks, thread dump, startup timeline, heap dump.
+            In multi-project workspaces every leaf service is queried on
+            its own port and grouped under a project header. Auto-polls
+            every `actuator.poll_seconds` (default 2, 0 = off) while visible.
 Data        JPA entities (fields/relations), Spring Data repositories,
             Flyway/Liquibase migrations.
+Eureka      Registered applications/instances from the Eureka server
+            (URL from `eureka.url` or eureka.client.serviceUrl.defaultZone).
+            Enter an instance for details; `a` jumps to its Actuator tab.
+            Auto-polls every `eureka.poll_seconds` (default 1) while visible.
 
 ==============================================================================
 6. LIVE DISCOVERY                                               *spring-tools-live*

@@ -414,6 +414,116 @@ if ok_al3 then
   aview2._by_root, aview2._fetched, aview2.items = nil, nil, {}
 end
 
+-- Actuator poll lifecycle (no tick waits: far-future interval)
+local ok_av3, aview3 = pcall(require, "spring-tools.ui.views.actuator")
+if ok_av3 then
+  local cfg = require("spring-tools.config")
+  local saved_poll = cfg.options.actuator.poll_seconds
+  cfg.options.actuator.poll_seconds = 3600
+  aview3._start_poll()
+  check("actuator poll starts timer", aview3._poll_timer ~= nil and aview3._poll_seconds() == 3600)
+  aview3:on_hide()
+  check("actuator poll stops on hide", aview3._poll_timer == nil)
+  cfg.options.actuator.poll_seconds = 0
+  aview3._start_poll()
+  check("actuator poll off at 0", aview3._poll_timer == nil)
+  cfg.options.actuator.poll_seconds = saved_poll
+end
+
+-- Actuator auth headers + HTTP status splitting
+local ok_al4, al4 = pcall(require, "spring-tools.actuator_live")
+if ok_al4 then
+  local cfg4 = require("spring-tools.config")
+  local saved_profiles = cfg4.options.http_client.auth_profiles
+  local saved_aprof = cfg4.options.actuator.auth_profile
+  cfg4.options.http_client.auth_profiles = { testprof = { token_env = "ST_TEST_TOKEN_XYZ" } }
+  vim.env.ST_TEST_TOKEN_XYZ = "sekret"
+  cfg4.options.actuator.auth_profile = "testprof"
+  local args = al4._auth_args("/tmp", {})
+  check("actuator auth_args from profile", #args == 2 and args[1] == "-H"
+    and args[2] == "Authorization: Bearer sekret", vim.inspect(args))
+  cfg4.options.actuator.auth_profile = nil
+  check("actuator auth_args empty without profile", #al4._auth_args("/tmp", {}) == 0)
+  cfg4.options.http_client.auth_profiles = saved_profiles
+  cfg4.options.actuator.auth_profile = saved_aprof
+  vim.env.ST_TEST_TOKEN_XYZ = nil
+  local code, body = al4._split_http_code('{"status":"UP"}\n__ST_HTTP__:200')
+  check("actuator split_http_code ok", code == 200 and body == '{"status":"UP"}', body)
+  local code2, body2 = al4._split_http_code("\n__ST_HTTP__:401")
+  check("actuator split_http_code 401 empty body", code2 == 401 and body2 == "", body2)
+  local ds = aview3._display_status
+  check("actuator display_status UP", ds({ data = { health = { status = "UP" } }, errors = {} }) == "UP")
+  check("actuator display_status 401 = responding",
+    ds({ data = {}, errors = { health = "HTTP 401 for http://localhost:8081/actuator/health" } }) == "401")
+  check("actuator display_status conn-refused = DOWN",
+    ds({ data = {}, errors = { health = "curl exited 7 for http://localhost:9999/x" } }) == "DOWN")
+  check("actuator display_status empty = nil", ds({ data = {}, errors = {} }) == nil)
+end
+
+-- Eureka: parse (single-object arrays), server URL, project matching
+local ok_eu, eureka = pcall(require, "spring-tools.eureka")
+check("eureka module loads", ok_eu)
+if ok_eu then
+  local apps = eureka.parse_apps({ applications = { application = {
+    name = "USER-SERVICE",
+    instance = { instanceId = "h1:user-service:8081", hostName = "h1", ipAddr = "127.0.0.1",
+      app = "USER-SERVICE", status = "UP", port = { ["$"] = 8081, ["@enabled"] = "true" },
+      vipAddress = "user-service", homePageUrl = "http://h1:8081/api/user-service/" },
+  } } })
+  check("eureka parse single-object app/instance",
+    #apps == 1 and apps[1].name == "USER-SERVICE" and #apps[1].instances == 1
+      and apps[1].instances[1].port == 8081 and apps[1].instances[1].status == "UP",
+    vim.inspect(apps))
+  check("eureka redact credentials",
+    eureka.redact("http://admin:admin@localhost:8761/eureka") == "http://***@localhost:8761/eureka",
+    eureka.redact("http://admin:admin@localhost:8761/eureka"))
+  check("eureka normalize base", eureka._normalize_base("http://localhost:8761/eureka/")
+    == "http://localhost:8761/eureka" and eureka._normalize_base("http://localhost:8761")
+    == "http://localhost:8761/eureka")
+
+  local proj_mod2 = require("spring-tools.project")
+  local saved_p, saved_w, saved_a = proj_mod2.projects, proj_mod2.workspace_root, proj_mod2.active_project_root
+  local saved_url = require("spring-tools.config").options.eureka.url
+  require("spring-tools.config").options.eureka.url = nil
+  local tmp = vim.fn.tempname()
+  local ra, rb = tmp .. "-a", tmp .. "-b"
+  vim.fn.mkdir(rb .. "/src/main/resources", "p")
+  vim.fn.writefile({ "server:", "  port: 18082", "eureka:", "  client:", "    serviceUrl:",
+    "      defaultZone: ${EUREKA_TEST_ZONE_UNSET:http://admin:admin@localhost:18761/eureka/}" },
+    rb .. "/src/main/resources/application.yaml")
+  proj_mod2.projects = {
+    { name = "svc-a", root = ra, is_top_level = true },
+    { name = "svc-b", root = rb, is_top_level = true },
+  }
+  proj_mod2.workspace_root = tmp
+  proj_mod2.active_project_root = ra
+  require("spring-tools.config").options.workspace_filter = false
+  local url = eureka.server_url()
+  check("eureka server_url from defaultZone (placeholder resolved)", url == "http://admin:admin@localhost:18761/eureka", url)
+  local by_name = eureka.match_project("SVC-A", "http://localhost:9999/")
+  local by_port = eureka.match_project("OTHER", "http://localhost:18082/x")
+  check("eureka match by name", by_name ~= nil and by_name.root == ra, by_name and by_name.root)
+  check("eureka match by port", by_port ~= nil and by_port.root == rb, by_port and by_port.root)
+  proj_mod2.projects, proj_mod2.workspace_root, proj_mod2.active_project_root = saved_p, saved_w, saved_a
+  require("spring-tools.config").options.eureka.url = saved_url
+
+  -- Eureka poll lifecycle (mirrors Actuator)
+  local ok_ev2, eview = pcall(require, "spring-tools.ui.views.eureka")
+  if ok_ev2 then
+    local cfg_e = require("spring-tools.config")
+    local saved_epoll = cfg_e.options.eureka.poll_seconds
+    cfg_e.options.eureka.poll_seconds = 3600
+    eview._start_poll()
+    check("eureka poll starts timer", eview._poll_timer ~= nil and eview._poll_seconds() == 3600)
+    eview:on_hide()
+    check("eureka poll stops on hide", eview._poll_timer == nil)
+    cfg_e.options.eureka.poll_seconds = 0
+    eview._start_poll()
+    check("eureka poll off at 0", eview._poll_timer == nil)
+    cfg_e.options.eureka.poll_seconds = saved_epoll
+  end
+end
+
 -- Doctor + debug config builders (no side effects)
 local ok_doc, doctor = pcall(require, "spring-tools.doctor")
 check("doctor loads", ok_doc)
