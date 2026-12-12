@@ -34,6 +34,8 @@ end
 
 local function parse_junit_xml_dir(reports_dir)
   local method_results = {}
+  -- Guard first: readdir() on a missing dir prints E484 even inside pcall.
+  if vim.fn.isdirectory(reports_dir) ~= 1 then return {} end
   local ok, files = pcall(vim.fn.readdir, reports_dir)
   if not ok or not files then return {} end
   for _, file in ipairs(files) do
@@ -329,7 +331,29 @@ function M.run_all_tests()
   M.run_test_process(cmd, proj.root)
 end
 
+local function maybe_instrument(cmd, cwd)
+  if M._coverage_pending then return cmd end
+  local cov = require("spring-tools.coverage")
+  if not cov.available() then return cmd end
+  local is_test = false
+  for _, a in ipairs(cmd) do if a == "test" then is_test = true; break end end
+  if not is_test then return cmd end
+  local proj = project.get_active_project()
+  if not proj or proj.build_type ~= "maven" then return cmd end
+  local agent = cov.ensure_jars()
+  if not agent then return cmd end
+  local exec = (cwd or proj.root) .. "/target/jacoco/spring-tools.exec"
+  vim.fn.mkdir(vim.fs.dirname(exec), "p")
+  local out = vim.deepcopy(cmd)
+  out[#out + 1] = "-DargLine=" .. cov.agent_arg(exec)
+  M._coverage_pending = { root = cwd or proj.root, exec = exec, gradle = false }
+  return out
+end
+
+M._maybe_instrument = maybe_instrument
+
 function M.run_test_process(cmd, cwd)
+  cmd = maybe_instrument(cmd, cwd)
   local output_lines = {}
 
   M.current_job = utils.job_start(cmd, {
@@ -383,6 +407,11 @@ function M.handle_test_results(output_lines, exit_code)
 
   M.results = results
   M.show_results(results)
+  if M._coverage_pending then
+    local pending = M._coverage_pending
+    M._coverage_pending = nil
+    require("spring-tools.coverage").generate_and_load(pending.root, pending.exec, pending.gradle)
+  end
   vim.schedule(function()
     require("spring-tools.ui.sidebar").refresh()
   end)
@@ -621,15 +650,27 @@ function M.run_coverage()
   local be = project.get_backend_for_project(proj)
   local build = be and be:get_build_command(proj)
   if not build then utils.notify("Could not resolve build command", vim.log.levels.WARN); return end
+  local cov = require("spring-tools.coverage")
   local cmd = vim.deepcopy(build)
   if proj.build_type == "maven" then
+    local agent = cov.ensure_jars()
+    local exec = proj.root .. "/target/jacoco/spring-tools.exec"
+    vim.fn.mkdir(vim.fs.dirname(exec), "p")
     cmd[#cmd + 1] = "test"
-    cmd[#cmd + 1] = "jacoco:report"
+    if agent then
+      cmd[#cmd + 1] = "-DargLine=" .. cov.agent_arg(exec)
+      M._coverage_pending = { root = proj.root, exec = exec, gradle = false }
+    else
+      -- Fall back to the jacoco-maven-plugin if it is configured.
+      cmd[#cmd + 1] = "jacoco:report"
+      M._coverage_pending = { root = proj.root, gradle = true }
+    end
   else
     cmd[#cmd + 1] = "test"
     cmd[#cmd + 1] = "jacocoTestReport"
+    M._coverage_pending = { root = proj.root, gradle = true }
   end
-  utils.notify("Running tests with coverage (JaCoCo)...")
+  utils.notify("Running tests with coverage (JaCoCo agent -> nvim-coverage)...")
   M._coverage_root = proj.root
   M.run_test_process(cmd, proj.root)
 end

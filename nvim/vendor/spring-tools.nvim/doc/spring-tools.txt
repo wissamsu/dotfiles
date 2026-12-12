@@ -14,7 +14,8 @@ CONTENTS                                                    *spring-tools-conten
   5. Views ..................... |spring-tools-views|
   6. Live discovery ............ |spring-tools-live|
   7. Telescope ................. |spring-tools-telescope|
-  8. Configuration ............. |spring-tools-config|
+  8. Integrations .............. |spring-tools-integrations|
+  9. Configuration ............. |spring-tools-config|
 
 ==============================================================================
 1. REQUIREMENTS                                               *spring-tools-requirements*
@@ -51,6 +52,7 @@ Core:
   :SpringTestMethod            Run test method at cursor          *SpringTestMethod*
   :SpringRerunFailed           Re-run failed tests from last run  *SpringRerunFailed*
   :SpringCoverage              Run tests with JaCoCo coverage     *SpringCoverage*
+  :SpringCoverageLoad          Load JaCoCo report into nvim-coverage *SpringCoverageLoad*
   :SpringConfig                Configuration explorer             *SpringConfig*
   :SpringConfigSearch {q}      Search config properties           *SpringConfigSearch*
   :SpringConfigMetadata        Browse @ConfigurationProperties metadata *SpringConfigMetadata*
@@ -122,7 +124,27 @@ application.yml (server.port, grpc.server.port, spring.graphql.path).
 <
 
 ==============================================================================
-8. CONFIGURATION                                              *spring-tools-config*
+8. INTEGRATIONS                                              *spring-tools-integrations*
+
+nvim-coverage:
+  :SpringCoverage runs tests with the JaCoCo agent injected (no jacoco
+  Maven/Gradle plugin needed in the build), converts the .exec data to
+  jacoco.xml, and loads it into nvim-coverage signs/summary. If a
+  `config.test.java-coverage` module exists it is used for loading;
+  otherwise coverage.languages.java is driven directly.
+  :SpringCoverageLoad reloads the newest report for the current project.
+  After :SpringCoverage, use :CoverageSummary / :CoverageToggle.
+
+neotest-java:
+  require("spring-tools.neotest").adapter(opts) returns a neotest-java
+  adapter (opts are passed through, e.g. { jvm_args = { ... } }). If a
+  `config.test.java-coverage` module exists, the adapter is wrapped with
+  it so neotest runs get the same JaCoCo instrumentation and signs.
+  require("spring-tools.neotest").setup({ adapter_opts = ..., adapters = {...} })
+  registers the adapter with neotest directly.
+
+==============================================================================
+9. CONFIGURATION                                              *spring-tools-config*
 
 Options live under setup({ ... }); notable keys:
 

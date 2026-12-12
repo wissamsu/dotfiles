@@ -1884,9 +1884,23 @@ return {
       { "<leader>tx", function() require("neotest").run.stop() end,                    desc = "Test: stop" },
     },
     config = function()
-      local java_adapter = require("neotest-java")({
-        jvm_args = { "-Dspring.config.additional-location=" },
-      })
+      local java_adapter
+      do
+        pcall(function()
+          local lazy_ok, lazy = pcall(require, "lazy")
+          if lazy_ok and lazy.load then lazy.load({ plugins = { "spring-tools.nvim" } }) end
+        end)
+        local ok_st, st = pcall(require, "spring-tools.neotest")
+        if ok_st and st and st.adapter then
+          local ok_a, a = pcall(st.adapter, { jvm_args = { "-Dspring.config.additional-location=" } })
+          if ok_a then java_adapter = a end
+        end
+        if not java_adapter then
+          java_adapter = require("neotest-java")({
+            jvm_args = { "-Dspring.config.additional-location=" },
+          })
+        end
+      end
       local original_is_test_file = java_adapter.is_test_file
       java_adapter.is_test_file = function(file_path)
         if type(file_path) == "string" and not file_path:match("%.java$") then

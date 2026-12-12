@@ -95,6 +95,7 @@ function M.find_all_project_roots(start_path)
   local seen = {}
 
   local function scan_children(parent_dir)
+    if vim.fn.isdirectory(parent_dir) ~= 1 then return end
     local ok, entries = pcall(vim.fn.readdir, parent_dir)
     if not ok then return end
     for _, entry in ipairs(entries) do
@@ -128,6 +129,7 @@ function M.find_all_project_roots(start_path)
         return
       end
     end
+    if vim.fn.isdirectory(dir) ~= 1 then return end
     local ok, entries = pcall(vim.fn.readdir, dir)
     if not ok then return end
     for _, entry in ipairs(entries) do
@@ -256,7 +258,7 @@ end
 
 function M.job_start(cmd, opts)
   opts = opts or {}
-  local job_id = vim.fn.jobstart(cmd, {
+  local ok, job_id = pcall(vim.fn.jobstart, cmd, {
     cwd = opts.cwd,
     on_stdout = opts.on_stdout,
     on_stderr = opts.on_stderr,
@@ -264,6 +266,11 @@ function M.job_start(cmd, opts)
     stdout_buffered = opts.stdout_buffered ~= false,
     stderr_buffered = opts.stderr_buffered ~= false,
   })
+  if not ok then
+    M.notify("Failed to start job " .. tostring(cmd and cmd[1]) .. ": " .. tostring(job_id), vim.log.levels.ERROR)
+    if opts.on_exit then vim.schedule(function() opts.on_exit(-1, 127) end) end
+    return -1
+  end
   return job_id
 end
 

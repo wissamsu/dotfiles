@@ -204,7 +204,13 @@ function M.setup()
   end, { desc = "Re-run failed tests from the last run" })
   vim.api.nvim_create_user_command("SpringCoverage", function()
     require("spring-tools.tests").run_coverage()
-  end, { desc = "Run tests with coverage (JaCoCo)" })
+  end, { desc = "Run tests with JaCoCo coverage and load into nvim-coverage" })
+  vim.api.nvim_create_user_command("SpringCoverageLoad", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    if require("spring-tools.coverage").load_project(root) then
+      pcall(function() require("coverage").summary() end)
+    end
+  end, { desc = "Load existing JaCoCo report into nvim-coverage" })
 end
 
 function M.open_sidebar(view)
@@ -326,7 +332,7 @@ function M.run_current_test(type)
 
   output.open()
   local tests_view = require("spring-tools.ui.views.tests")
-  tests_view.run_test(cmd, proj.root)
+  tests_view:run_test(cmd, proj.root)
 end
 
 return M

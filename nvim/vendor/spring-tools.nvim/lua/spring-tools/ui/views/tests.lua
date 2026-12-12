@@ -52,7 +52,8 @@ function M:load_items()
       table.insert(M.items, { type = "rerun_failed", label = "Rerun failed tests (" .. #tests_mod.failed_list() .. ")" })
     end
     for _, test in ipairs(M._test_classes or {}) do
-      local is_collapsed = sections:is_collapsed(test.class)
+      local has_results = tests_mod.method_results and tests_mod.method_results[test.class]
+      local is_collapsed = sections:is_collapsed(test.class) and not has_results
       M.items[#M.items + 1] = { type = "class", test = test, label = test.class, section_key = test.class, collapsed = is_collapsed }
       if not is_collapsed then
         for _, method in ipairs(test.methods) do
@@ -97,7 +98,8 @@ function M:load_items()
           M.items[#M.items + 1] = { type = "all", label = "Run all tests", project_root = proj.root }
           for _, test in ipairs(data.classes) do
             local sk = test.class .. ":" .. proj.root
-            local is_collapsed = sections:is_collapsed(sk)
+            local has_results = tests_mod.method_results and tests_mod.method_results[test.class]
+            local is_collapsed = sections:is_collapsed(sk) and not has_results
             M.items[#M.items + 1] = { type = "class", test = test, label = test.class, section_key = sk, collapsed = is_collapsed, project_root = proj.root }
             if not is_collapsed then
               for _, method in ipairs(test.methods) do
@@ -173,6 +175,7 @@ function M:render_item(item, selected)
 end
 
 function M:run_test(cmd, cwd)
+  cmd = tests_mod._maybe_instrument(cmd, cwd)
   local ui = require("spring-tools.ui")
   local output_lines = {}
   output.show({ "Running tests..." }, "Test Output")

@@ -177,7 +177,7 @@ function M.start_background_job(cmd, cwd, callbacks)
     end
   end
 
-  local job_id = vim.fn.jobstart(cmd, {
+  local ok, job_id = pcall(vim.fn.jobstart, cmd, {
     cwd = cwd,
     on_stdout = function(_, data) feed(data, callbacks.on_stdout) end,
     on_stderr = function(_, data) feed(data, callbacks.on_stderr) end,
@@ -188,6 +188,13 @@ function M.start_background_job(cmd, cwd, callbacks)
       end)
     end,
   })
+  if not ok then
+    vim.schedule(function()
+      require("spring-tools.utils").notify("Failed to start job " .. tostring(cmd and cmd[1]) .. ": " .. tostring(job_id), vim.log.levels.ERROR)
+      if callbacks.on_exit then callbacks.on_exit(127, all_data) end
+    end)
+    return -1, all_data
+  end
 
   return job_id, all_data
 end
