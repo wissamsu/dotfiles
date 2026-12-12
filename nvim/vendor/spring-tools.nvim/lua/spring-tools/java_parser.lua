@@ -17,6 +17,28 @@ M.http_methods = {
   PatchMapping = "PATCH",
 }
 
+M.grpc_service_annotations = {
+  GrpcService = true,
+}
+
+M.graphql_annotations = {
+  -- Spring GraphQL
+  QueryMapping = { operation = "QUERY", name_arg = "name" },
+  MutationMapping = { operation = "MUTATION", name_arg = "name" },
+  SubscriptionMapping = { operation = "SUBSCRIPTION", name_arg = "name" },
+  SchemaMapping = { operation = "SCHEMA", name_arg = "field" },
+  BatchMapping = { operation = "SCHEMA", name_arg = "field" },
+  -- Netflix DGS
+  DgsQuery = { operation = "QUERY" },
+  DgsMutation = { operation = "MUTATION" },
+  DgsSubscription = { operation = "SUBSCRIPTION" },
+  DgsData = { operation = "DATA", name_arg = "field" },
+  -- graphql-java-tools
+  GraphQLQuery = { operation = "QUERY", name_arg = "name" },
+  GraphQLMutation = { operation = "MUTATION", name_arg = "name" },
+  GraphQLSubscription = { operation = "SUBSCRIPTION", name_arg = "name" },
+}
+
 -- predicate for bean-stereotype annotation names
 local function is_bean_anno(name)
   return M.bean_annotations[name] ~= nil
@@ -184,6 +206,51 @@ function M.extract_annotation_method(anno_node, mapping_name, bufnr)
   return method_str or "GET"
 end
 
+-- Extract the named (or positional) string argument of an annotation
+-- Handles: @QueryMapping(name = "book"), @GraphQLQuery("books"), etc.
+function M.extract_annotation_argument(anno_node, arg_name, bufnr)
+  if not anno_node then return nil end
+  local text = M.node_text(anno_node, bufnr)
+  local inner = text:match("%((.*)%)")
+  if not inner then return nil end
+  if arg_name then
+    local named = inner:match(arg_name .. '%s*=%s*"([^"]*)"')
+      or inner:match(arg_name .. "%s*=%s*'([^']*)'")
+    if named then return named end
+  end
+  return inner:match('^%s*"([^"]*)"') or inner:match("^%s*'([^']*)'")
+end
+
+-- Get the text of a class declaration's superclass (without the "extends" keyword)
+function M.get_superclass(type_node, bufnr)
+  if not type_node then return nil end
+  for i = 0, type_node:child_count() - 1 do
+    local child = type_node:child(i)
+    if child and child:type() == "superclass" then
+      local text = M.node_text(child, bufnr)
+      text = text:gsub("^%s*extends%s+", "")
+      return text
+    end
+  end
+  return nil
+end
+
+-- Check whether a declaration has a given modifier keyword (private, static, ...)
+function M.has_modifier(node, bufnr, name)
+  local mods = M.get_modifiers(node)
+  if not mods then return false end
+  for i = 0, mods:child_count() - 1 do
+    local child = mods:child(i)
+    if child then
+      local t = child:type()
+      if t == name or (t == "modifier" and M.node_text(child, bufnr) == name) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 -- Collect all type declarations (class, interface, enum) from a parsed file
 function M.collect_types(parsed)
   if not parsed then return {} end
@@ -283,6 +350,49 @@ function M.collect_methods(parsed, parent_type)
     end
   end
 
+  return methods
+end
+
+-- Collect only methods declared directly in a type's body
+-- (excludes methods of nested/anonymous classes)
+function M.collect_direct_methods(parsed, parent_type)
+  if not parsed or not parent_type then return {} end
+  local bufnr = parsed.bufnr
+  local class_body = nil
+  for i = 0, parent_type.node:child_count() - 1 do
+    local child = parent_type.node:child(i)
+    if child and child:type() == "class_body" then
+      class_body = child
+      break
+    end
+  end
+  if not class_body then return {} end
+
+  local methods = {}
+  for i = 0, class_body:child_count() - 1 do
+    local child = class_body:child(i)
+    if child and child:type() == "method_declaration" then
+      local mods = M.get_modifiers(child)
+      local annos = mods and M.get_annotations(mods, bufnr) or {}
+      local name = nil
+      for j = 0, child:child_count() - 1 do
+        local gc = child:child(j)
+        if gc and gc:type() == "identifier" then
+          name = M.node_text(gc, bufnr)
+          break
+        end
+      end
+      local sr = child:range()
+      table.insert(methods, {
+        node = child,
+        name = name,
+        line = sr + 1,
+        annotations = annos,
+        parent_name = parent_type.name,
+        parent_kind = parent_type.kind,
+      })
+    end
+  end
   return methods
 end
 
@@ -392,6 +502,119 @@ function M.find_endpoints(parsed, file_path)
   end
 
   return endpoints
+end
+
+-- Derive the gRPC service name from a generated base class
+-- "GreeterGrpc.GreeterImplBase" -> "Greeter"
+function M.grpc_service_name_from_super(super)
+  if not super then return nil end
+  local name = super:match("([%w_]+)ImplBase%s*$")
+  if name and name ~= "" then return name end
+  return nil
+end
+
+-- Find gRPC services in parsed file
+-- Returns: list of { protocol, service, full_service, rpc, method, path, file, line, method_name, type_name }
+function M.find_grpc_services(parsed, file_path)
+  if not parsed then return {} end
+  local bufnr = parsed.bufnr
+  local endpoints = {}
+
+  for _, t in ipairs(M.collect_types(parsed)) do
+    if t.kind == "class_declaration" then
+      local is_grpc = false
+      for _, ann in ipairs(t.annotations) do
+        if M.grpc_service_annotations[ann.name] then
+          is_grpc = true
+        end
+      end
+
+      local super = M.get_superclass(t.node, bufnr)
+      local service = M.grpc_service_name_from_super(super)
+
+      if is_grpc or service then
+        if not service and t.name then
+          service = t.name:gsub("GrpcService$", ""):gsub("ServiceImpl$", ""):gsub("Impl$", ""):gsub("Service$", ""):gsub("Grpc$", "")
+          if service == "" then service = t.name end
+        end
+
+        if service then
+          local methods = M.collect_direct_methods(parsed, t)
+          local overrides, fallbacks = {}, {}
+          for _, m in ipairs(methods) do
+            local is_override = false
+            for _, ann in ipairs(m.annotations) do
+              if ann.name == "Override" then
+                is_override = true
+                break
+              end
+            end
+            if is_override then
+              table.insert(overrides, m)
+            elseif m.name ~= "bindService" and m.name ~= "serviceName"
+              and not M.has_modifier(m.node, bufnr, "private")
+              and not M.has_modifier(m.node, bufnr, "static") then
+              table.insert(fallbacks, m)
+            end
+          end
+
+          local chosen = #overrides > 0 and overrides or fallbacks
+          for _, m in ipairs(chosen) do
+            table.insert(endpoints, {
+              protocol = "grpc",
+              service = service,
+              full_service = service,
+              rpc = m.name,
+              method = "UNARY",
+              path = "/" .. service .. "/" .. m.name,
+              file = file_path,
+              line = m.line,
+              method_name = m.name,
+              type_name = t.name,
+            })
+          end
+        end
+      end
+    end
+  end
+
+  return endpoints
+end
+
+-- Find GraphQL operations declared with annotations (Spring GraphQL, DGS, graphql-java-tools)
+-- Returns: list of { protocol, operation, name, file, line, method_name, type_name, annotation }
+function M.find_graphql_operations(parsed, file_path)
+  if not parsed then return {} end
+  local bufnr = parsed.bufnr
+  local operations = {}
+
+  for _, m in ipairs(M.collect_methods(parsed)) do
+    for _, ann in ipairs(m.annotations) do
+      local spec = M.graphql_annotations[ann.name]
+      if spec then
+        local name = nil
+        if spec.name_arg then
+          name = M.extract_annotation_argument(ann.node, spec.name_arg, bufnr)
+        end
+        name = name
+          or M.extract_annotation_argument(ann.node, "value", bufnr)
+          or M.extract_annotation_argument(ann.node, nil, bufnr)
+          or m.name
+        table.insert(operations, {
+          protocol = "graphql",
+          operation = spec.operation,
+          name = name,
+          file = file_path,
+          line = m.line,
+          method_name = m.name,
+          type_name = m.parent_name,
+          annotation = ann.name,
+        })
+      end
+    end
+  end
+
+  return operations
 end
 
 -- Find test methods in parsed file

@@ -42,6 +42,10 @@ M.defaults = {
       expand_all = "E",
     },
   },
+  endpoints = {
+    grpc_port = "9090",
+    graphql_path = "/graphql",
+  },
   keymaps = {
     enable = true,
     boot = "<leader>sb",

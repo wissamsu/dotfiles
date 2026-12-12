@@ -101,6 +101,26 @@ function M.collect()
         line = ep.line,
       }
     end
+    for _, ep in ipairs(endpoints_mod.grpc_endpoints or {}) do
+      entries[#entries + 1] = {
+        type = "endpoint",
+        icon = get_icon("endpoint"),
+        label = prefix .. "gRPC " .. ep.path,
+        detail = ep.method .. (ep.method_name and (" " .. ep.method_name) or ""),
+        file = ep.file,
+        line = ep.line,
+      }
+    end
+    for _, ep in ipairs(endpoints_mod.graphql_endpoints or {}) do
+      entries[#entries + 1] = {
+        type = "endpoint",
+        icon = get_icon("endpoint"),
+        label = prefix .. "GraphQL " .. ep.operation .. " " .. ep.name,
+        detail = ep.method_name,
+        file = ep.file,
+        line = ep.line,
+      }
+    end
   end
 
   -- Tests

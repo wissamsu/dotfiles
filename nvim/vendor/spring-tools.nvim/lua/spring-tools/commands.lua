@@ -17,7 +17,7 @@ function M.setup()
 
   vim.api.nvim_create_user_command("SpringEndpoints", function()
     M.open_sidebar("endpoints")
-  end, { desc = "Open REST Endpoint Explorer" })
+  end, { desc = "Open Spring Endpoint Explorer (REST, gRPC, GraphQL)" })
 
   vim.api.nvim_create_user_command("SpringTest", function()
     M.open_sidebar("tests")

@@ -1,10 +1,142 @@
 local utils = require("spring-tools.utils")
 local config = require("spring-tools.config")
 local jp = require("spring-tools.java_parser")
+local schema = require("spring-tools.schema_parser")
 
 local M = {}
 
 M.endpoints = {}
+M.grpc_endpoints = {}
+M.graphql_endpoints = {}
+
+local grpc_method_order = { UNARY = 1, SERVER_STREAM = 2, CLIENT_STREAM = 3, BIDI_STREAM = 4 }
+local graphql_operation_order = { QUERY = 1, MUTATION = 2, SUBSCRIPTION = 3, SCHEMA = 4, DATA = 5 }
+
+local function simple_service_name(full)
+  return (full or ""):match("([^.]+)$") or full
+end
+
+local function merge_grpc(proto_endpoints, impl_endpoints)
+  local by_simple = {}
+  for _, ep in ipairs(proto_endpoints) do
+    local simple = simple_service_name(ep.full_service or ep.service)
+    by_simple[simple] = by_simple[simple] or {}
+    table.insert(by_simple[simple], ep)
+  end
+
+  local merged = {}
+  local seen = {}
+  local used_proto = {}
+
+  for _, ep in ipairs(impl_endpoints) do
+    local match = nil
+    for _, candidate in ipairs(by_simple[ep.service] or {}) do
+      if candidate.rpc and ep.rpc and candidate.rpc:lower() == ep.rpc:lower() then
+        match = candidate
+        break
+      end
+    end
+
+    local entry
+    if match then
+      used_proto[match.path] = true
+      entry = vim.tbl_extend("force", match, {
+        file = ep.file,
+        line = ep.line,
+        mtime = ep.mtime,
+        implementation = true,
+        type_name = ep.type_name,
+        proto_file = match.file,
+        proto_line = match.line,
+      })
+    else
+      entry = ep
+    end
+
+    if entry.path and not seen[entry.path] then
+      seen[entry.path] = true
+      table.insert(merged, entry)
+    end
+  end
+
+  for _, ep in ipairs(proto_endpoints) do
+    if not used_proto[ep.path] and not seen[ep.path] then
+      seen[ep.path] = true
+      table.insert(merged, ep)
+    end
+  end
+
+  table.sort(merged, function(a, b)
+    local sa, sb = a.full_service or a.service or "", b.full_service or b.service or ""
+    if sa ~= sb then return sa < sb end
+    local oa, ob = grpc_method_order[a.method] or 99, grpc_method_order[b.method] or 99
+    if oa ~= ob then return oa < ob end
+    return (a.rpc or "") < (b.rpc or "")
+  end)
+
+  return merged
+end
+
+local function merge_graphql(schema_ops, code_ops)
+  local by_name = {}
+  for i, op in ipairs(code_ops) do
+    by_name[op.name] = by_name[op.name] or {}
+    table.insert(by_name[op.name], i)
+  end
+
+  local merged = {}
+  local seen = {}
+  local used_code = {}
+
+  for _, op in ipairs(schema_ops) do
+    local key = op.operation .. ":" .. op.name
+    if not seen[key] then
+      local match_idx = nil
+      for _, idx in ipairs(by_name[op.name] or {}) do
+        local code = code_ops[idx]
+        if not used_code[idx]
+          and (code.operation == op.operation or code.operation == "SCHEMA" or code.operation == "DATA") then
+          match_idx = idx
+          break
+        end
+      end
+      if match_idx then
+        used_code[match_idx] = true
+        local code = code_ops[match_idx]
+        table.insert(merged, vim.tbl_extend("force", op, {
+          file = code.file,
+          line = code.line,
+          mtime = code.mtime,
+          method_name = code.method_name,
+          implementation = true,
+          schema_file = op.file,
+          schema_line = op.line,
+        }))
+      else
+        table.insert(merged, op)
+      end
+      seen[key] = true
+    end
+  end
+
+  for i, op in ipairs(code_ops) do
+    if not used_code[i] then
+      local key = op.operation .. ":" .. op.name
+      if not seen[key] then
+        seen[key] = true
+        table.insert(merged, op)
+      end
+    end
+  end
+
+  table.sort(merged, function(a, b)
+    local oa, ob = graphql_operation_order[a.operation] or 99, graphql_operation_order[b.operation] or 99
+    if oa ~= ob then return oa < ob end
+    return (a.name or "") < (b.name or "")
+  end)
+
+  return merged
+end
 
 function M.extract_path(annotation_line)
   local path = annotation_line:match("%((.*)%)")
@@ -42,6 +174,22 @@ function M.determine_method(mapping_type, annotation_line)
   return default_method
 end
 
+local function cache_is_valid(cached)
+  for _, list in ipairs({ cached.rest or {}, cached.grpc or {}, cached.graphql or {} }) do
+    for _, entry in ipairs(list) do
+      if utils.file_modified_since(entry.file, entry.mtime) then
+        return false
+      end
+    end
+  end
+  for _, entry in ipairs(cached.schema_files or {}) do
+    if utils.file_modified_since(entry.file, entry.mtime) then
+      return false
+    end
+  end
+  return true
+end
+
 function M.scan_endpoints(dir)
   dir = dir or vim.fn.getcwd()
   local project_root = utils.find_project_root(dir)
@@ -49,23 +197,25 @@ function M.scan_endpoints(dir)
     return {}
   end
 
-  M.endpoints = {}
-  local cache_key = "endpoint_index:" .. project_root
-
-  if utils.cache.data and utils.cache.data[cache_key] then
-    local cached = utils.cache.data[cache_key]
-    local valid = true
-    for _, entry in ipairs(cached) do
-      if utils.file_modified_since(entry.file, entry.mtime) then
-        valid = false
-        break
-      end
+  local cache_key = "endpoint_index_v2:" .. project_root
+  local cached = utils.cache.data and utils.cache.data[cache_key]
+  if cached and type(cached) == "table" and cached.rest and cache_is_valid(cached) then
+    M.endpoints = cached.rest
+    M.grpc_endpoints = cached.grpc or {}
+    M.graphql_endpoints = cached.graphql or {}
+    local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
+    for _, ep in ipairs(M.graphql_endpoints) do
+      ep.path = graphql_path
     end
-    if valid then
-      M.endpoints = cached
-      return M.endpoints
-    end
+    return M.endpoints
   end
+
+  M.endpoints = {}
+  M.grpc_endpoints = {}
+  M.graphql_endpoints = {}
+
+  local grpc_impls = {}
+  local graphql_code = {}
 
   local java_files = utils.find_java_files(project_root)
   for _, file in ipairs(java_files) do
@@ -73,18 +223,57 @@ function M.scan_endpoints(dir)
     local parsed = jp.parse_file(file)
     if not parsed then goto continue end
 
-    local endpoints = jp.find_endpoints(parsed, file)
-    for _, ep in ipairs(endpoints) do
+    for _, ep in ipairs(jp.find_endpoints(parsed, file)) do
       ep.mtime = mtime
       table.insert(M.endpoints, ep)
+    end
+    for _, ep in ipairs(jp.find_grpc_services(parsed, file)) do
+      ep.mtime = mtime
+      table.insert(grpc_impls, ep)
+    end
+    for _, ep in ipairs(jp.find_graphql_operations(parsed, file)) do
+      ep.mtime = mtime
+      table.insert(graphql_code, ep)
     end
 
     parsed:cleanup()
     ::continue::
   end
 
+  local proto_endpoints = {}
+  local graphql_schema = {}
+  local schema_watch = {}
+  for _, file in ipairs(schema.find_schema_files(project_root)) do
+    local mtime = vim.fn.getftime(file)
+    table.insert(schema_watch, { file = file, mtime = mtime })
+    if file:match("%.proto$") then
+      for _, ep in ipairs(schema.parse_proto(file)) do
+        ep.mtime = mtime
+        table.insert(proto_endpoints, ep)
+      end
+    else
+      for _, ep in ipairs(schema.parse_graphql_schema(file)) do
+        ep.mtime = mtime
+        table.insert(graphql_schema, ep)
+      end
+    end
+  end
+
+  M.grpc_endpoints = merge_grpc(proto_endpoints, grpc_impls)
+  M.graphql_endpoints = merge_graphql(graphql_schema, graphql_code)
+
+  local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
+  for _, ep in ipairs(M.graphql_endpoints) do
+    ep.path = graphql_path
+  end
+
   if not utils.cache.data then utils.cache.data = {} end
-  utils.cache.data[cache_key] = M.endpoints
+  utils.cache.data[cache_key] = {
+    rest = M.endpoints,
+    grpc = M.grpc_endpoints,
+    graphql = M.graphql_endpoints,
+    schema_files = schema_watch,
+  }
   utils.mark_dirty()
   utils.save_cache()
 
