@@ -228,6 +228,16 @@ function M.open()
   end
 end
 
+--- Stop the background job whose output is shown in this panel, if any.
+function M.stop_job()
+  local id = M._test_job
+  M._test_job = nil
+  if id and id > 0 then
+    local running = vim.fn.jobwait({ id }, 0)[1] == -2
+    if running then pcall(vim.fn.jobstop, id) end
+  end
+end
+
 function M.close()
   if M._resize_group then
     pcall(vim.api.nvim_del_augroup_by_id, M._resize_group)

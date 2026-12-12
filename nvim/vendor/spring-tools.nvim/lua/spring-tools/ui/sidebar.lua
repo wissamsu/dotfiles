@@ -110,6 +110,8 @@ function M.switch_view(name)
   M.refresh()
 end
 
+local close_output_panel
+
 function M.open()
   if win_is_valid() then
     vim.api.nvim_set_current_win(M.win)
@@ -146,6 +148,16 @@ function M.open()
   -- Sync the selection with the real cursor so native motions (gg, G, mouse,
   -- arrows) and the custom j/k navigation always agree.
   local group = vim.api.nvim_create_augroup("SpringToolsSidebarCursor", { clear = true })
+  -- Closing the sidebar window directly (:q, :close) also quits the
+  -- test output panel.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = group,
+    callback = function(args)
+      if tonumber(args.match) == M.win and not M._closing then
+        close_output_panel()
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("CursorMoved", {
     group = group,
     buffer = M.buf,
@@ -171,7 +183,18 @@ function M.item_at_row(row)
   return rows[#rows].idx
 end
 
+close_output_panel = function()
+  pcall(function()
+    local out = require("spring-tools.ui.output")
+    out.stop_job()
+    out.close()
+  end)
+end
+
 function M.close()
+  if M._closing then return end
+  M._closing = true
+  close_output_panel()
   if win_is_valid() then
     pcall(vim.api.nvim_win_close, M.win, true)
   end
@@ -180,6 +203,7 @@ function M.close()
   end
   M.win = nil
   M.buf = nil
+  M._closing = false
 end
 
 local refresh_gen = 0

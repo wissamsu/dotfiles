@@ -179,7 +179,7 @@ function M:run_test(cmd, cwd)
   local ui = require("spring-tools.ui")
   local output_lines = {}
   output.show({ "Running tests..." }, "Test Output")
-  ui.start_background_job(cmd, cwd, {
+  local job_id = ui.start_background_job(cmd, cwd, {
     on_stdout = function(data)
       if data then
         output.append_lines(data)
@@ -197,9 +197,11 @@ function M:run_test(cmd, cwd)
       if data then output.append_lines(data) end
     end,
     on_exit = function(exit_code, all_data)
+      if output._test_job == job_id then output._test_job = nil end
       tests_mod.handle_test_results(all_data, exit_code)
     end,
   })
+  output._test_job = job_id
 end
 
 function M:on_activate(idx)
