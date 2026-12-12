@@ -8,11 +8,20 @@ local M = {}
 --   actuator = { base_url = "https://staging:8443", profiles = { prod = "..." } }
 -- A profile name may also be passed explicitly (opts.profile).
 -- ---------------------------------------------------------------------------
+-- Per-project base overrides (e.g. set from a Eureka instance's
+-- homePageUrl on jump). Precedence: explicit profile > actuator.base_url
+-- config > per-root override > auto-detected local URL.
+M._base_overrides = {}
+function M.set_base_override(root, url)
+  if root then M._base_overrides[root] = url and tostring(url):gsub("/+$", "") or nil end
+end
+
 function M.base_url(root, port, profile)
   local act = config.options.actuator or {}
   local base = nil
   if profile and act.profiles and act.profiles[profile] then base = act.profiles[profile] end
   base = base or act.base_url
+  if not base and root then base = M._base_overrides[root] end
   if base and base ~= "" then
     return (base:gsub("/+$", "")), true
   end

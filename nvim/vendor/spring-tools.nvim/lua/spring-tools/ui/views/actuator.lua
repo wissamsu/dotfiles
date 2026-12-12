@@ -72,6 +72,20 @@ local function display_status(slot)
 end
 M._display_status = display_status
 
+--- Record a slot's new display status; returns a notification message
+--- when it changed since the previous fetch (first sighting: baseline,
+--- no message). Stored on slot._prev_status.
+local function note_status(slot, new_status)
+  if not slot or not new_status then return nil end
+  local old = slot._prev_status
+  slot._prev_status = new_status
+  if old ~= nil and old ~= new_status then
+    return tostring(slot.name or slot.root or "service") .. ": " .. old .. " → " .. new_status
+  end
+  return nil
+end
+M._note_status = note_status
+
 local function status_hl(status)
   if status == "UP" then return "SpringToolsRunning" end
   if status == "DOWN" or status == "OUT_OF_SERVICE" then return "SpringToolsError" end
@@ -164,6 +178,14 @@ local function fetch_root(r, slot, gen, finish)
     -- On failure live.health passes (nil, err); on success without details
     -- (show-details off) status is set and components nil — not an error.
     slot.errors.health = (status == nil) and tostring(details) or nil
+    local msg = note_status(slot, display_status(slot))
+    if msg then
+      local st = slot._prev_status
+      local lvl = st == "UP" and vim.log.levels.INFO
+        or (st == "DOWN" or st == "OUT_OF_SERVICE") and vim.log.levels.ERROR
+        or vim.log.levels.WARN
+      utils.notify("[actuator] " .. msg, lvl)
+    end
     pending = pending - 1
     if pending <= 0 and finish then finish() end
     if sidebar.win and sidebar.view == "actuator" then sidebar.refresh() end

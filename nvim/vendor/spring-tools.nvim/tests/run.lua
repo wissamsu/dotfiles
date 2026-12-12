@@ -458,6 +458,21 @@ if ok_al4 then
   check("actuator display_status conn-refused = DOWN",
     ds({ data = {}, errors = { health = "curl exited 7 for http://localhost:9999/x" } }) == "DOWN")
   check("actuator display_status empty = nil", ds({ data = {}, errors = {} }) == nil)
+  local slot = { name = "svc" }
+  check("actuator note_status baseline silent", aview3._note_status(slot, "UP") == nil)
+  check("actuator note_status unchanged silent", aview3._note_status(slot, "UP") == nil)
+  check("actuator note_status change message", aview3._note_status(slot, "401") == "svc: UP → 401",
+    aview3._note_status({ name = "x" }, "UP"))
+  local saved_base = cfg4.options.actuator.base_url
+  cfg4.options.actuator.base_url = nil
+  al4.set_base_override("/tmp/rootX", "http://inst-host:9999/ctx/")
+  check("actuator base override used", al4.base_url("/tmp/rootX") == "http://inst-host:9999/ctx",
+    al4.base_url("/tmp/rootX"))
+  cfg4.options.actuator.base_url = "http://global:1"
+  check("actuator global base_url wins over override", al4.base_url("/tmp/rootX") == "http://global:1",
+    al4.base_url("/tmp/rootX"))
+  cfg4.options.actuator.base_url = saved_base
+  al4.set_base_override("/tmp/rootX", nil)
 end
 
 -- Eureka: parse (single-object arrays), server URL, project matching
@@ -521,6 +536,12 @@ if ok_eu then
     eview._start_poll()
     check("eureka poll off at 0", eview._poll_timer == nil)
     cfg_e.options.eureka.poll_seconds = saved_epoll
+    local msgs0 = eview._diff_instances(nil, { { name = "A", instances = { { id = "h1", status = "UP" } } } })
+    check("eureka diff baseline silent", #msgs0 == 0, vim.inspect(msgs0))
+    local msgs, nxt = eview._diff_instances({ h1 = "UP", h2 = "UP" }, { { name = "A", instances = {
+      { id = "h1", status = "DOWN" }, { id = "h3", status = "UP" } } } })
+    check("eureka diff change + disappearance, new instance silent",
+      #msgs == 2 and nxt.h1 == "DOWN" and nxt.h3 == "UP", vim.inspect(msgs))
   end
 end
 
