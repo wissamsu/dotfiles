@@ -710,6 +710,9 @@ function M.find_endpoints(parsed, file_path)
       end
     end
   end
+  for _, ep in ipairs(jp.find_functional_endpoints(parsed, file_path)) do
+    endpoints[#endpoints + 1] = ep
+  end
   return endpoints
 end
 
@@ -867,5 +870,37 @@ function M.collect_dependencies(parsed, type)
   end
   return deps
 end
+
+function M.find_feign_clients(parsed, file_path)
+  local jp = require("spring-tools.java_parser")
+  local clients = {}
+  for _, t in ipairs(parsed and parsed.types or {}) do
+    for _, ann in ipairs(t.annotations or {}) do
+      if ann.name == "FeignClient" then
+        local text = ann.text or ""
+        local service = text:match('name%s*=%s*"([^"]+)"') or text:match('value%s*=%s*"([^"]+)"')
+          or text:match('^@FeignClient%(%s*"([^"]+)"')
+        local base = text:match('path%s*=%s*"([^"]+)"') or ""
+        local methods = {}
+        for _, m in ipairs(M.collect_methods(parsed, t)) do
+          for _, mann in ipairs(m.annotations or {}) do
+            if jp.http_methods[mann.name] or mann.name == "RequestMapping" then
+              methods[#methods + 1] = {
+                method = jp.extract_annotation_method(mann, mann.name, nil),
+                path = base .. jp.extract_annotation_path(mann, nil),
+                name = m.name, line = m.line,
+              }
+            end
+          end
+        end
+        clients[#clients + 1] = { name = t.name, service = service, base_path = base,
+          file = file_path, line = t.line, methods = methods }
+        break
+      end
+    end
+  end
+  return clients
+end
+
 
 return M

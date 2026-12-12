@@ -273,6 +273,103 @@ function M.find_unused()
   return unused
 end
 
+-- ---------------------------------------------------------------------------
+-- Dependency graph export (mermaid / plantuml / dot). Pure builders operate
+-- on the current index (M.beans) so they are unit-testable headlessly.
+-- ---------------------------------------------------------------------------
+
+local function escape_id(name)
+  return tostring(name):gsub("[^%w_]", "_")
+end
+
+local function class_beans()
+  local out, by_name = {}, {}
+  for _, b in ipairs(M.beans) do
+    if b.type ~= "beans" then out[#out + 1] = b; by_name[b.name] = b end
+  end
+  return out, by_name
+end
+
+--- Annotations that affect how a bean is wired; shown in graph labels.
+local function wiring_attrs(bean)
+  local attrs = {}
+  for _, a in ipairs(bean.annotation_names or {}) do
+    if a == "Primary" or a == "Lazy" or a == "Scope" or a == "Conditional"
+      or a == "Profile" or a == "Qualifier" then
+      attrs[#attrs + 1] = "@" .. a
+    end
+  end
+  return attrs
+end
+M._wiring_attrs = wiring_attrs
+
+function M.graph_mermaid()
+  local beans = class_beans()
+  local lines = { "graph TD" }
+  for _, b in ipairs(beans) do
+    local label = b.name
+    local attrs = wiring_attrs(b)
+    if #attrs > 0 then label = label .. "\\n" .. table.concat(attrs, " ") end
+    lines[#lines + 1] = ("    %s[%s]"):format(escape_id(b.name), label:gsub("%[", "("):gsub("%]", ")"))
+  end
+  for _, b in ipairs(beans) do
+    for _, dep in ipairs(b.dependencies or {}) do
+      lines[#lines + 1] = ("    %s --> %s"):format(escape_id(b.name), escape_id(dep))
+    end
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+
+function M.graph_plantuml()
+  local beans = class_beans()
+  local lines = { "@startuml", "skinparam componentStyle rectangle" }
+  for _, b in ipairs(beans) do
+    lines[#lines + 1] = ('component "%s" as %s'):format(b.name, escape_id(b.name))
+  end
+  for _, b in ipairs(beans) do
+    for _, dep in ipairs(b.dependencies or {}) do
+      lines[#lines + 1] = ("    %s --> %s"):format(escape_id(b.name), escape_id(dep))
+    end
+  end
+  lines[#lines + 1] = "@enduml"
+  return table.concat(lines, "\n") .. "\n"
+end
+
+function M.graph_dot()
+  local beans = class_beans()
+  local lines = { "digraph spring_beans {", '  rankdir=LR;', '  node [shape=box];' }
+  for _, b in ipairs(beans) do
+    lines[#lines + 1] = ('  %s [label="%s"];'):format(escape_id(b.name), b.name)
+  end
+  for _, b in ipairs(beans) do
+    for _, dep in ipairs(b.dependencies or {}) do
+      lines[#lines + 1] = ("  %s -> %s;"):format(escape_id(b.name), escape_id(dep))
+    end
+  end
+  lines[#lines + 1] = "}"
+  return table.concat(lines, "\n") .. "\n"
+end
+
+M._graph_mermaid = M.graph_mermaid
+M._graph_plantuml = M.graph_plantuml
+M._graph_dot = M.graph_dot
+
+function M.export_graph(format, dest)
+  M.build_index()
+  format = format or "mermaid"
+  local content
+  if format == "plantuml" then content = M.graph_plantuml()
+  elseif format == "dot" then content = M.graph_dot()
+  else content = M.graph_mermaid(); format = "mermaid" end
+  dest = dest or (vim.fn.getcwd() .. "/spring-beans-graph." .. ({ mermaid = "mmd", plantuml = "puml", dot = "dot" })[format])
+  local f = io.open(dest, "w")
+  if not f then utils.notify("Could not write " .. dest, vim.log.levels.ERROR); return nil end
+  f:write(content); f:close()
+  vim.fn.setreg("+", content)
+  utils.notify(("Bean graph (%s) written to %s and copied to clipboard"):format(format, dest))
+  return dest
+end
+
 function M.jump_to_bean(name)
   for _, bean in ipairs(M.beans) do
     if bean.name == name then

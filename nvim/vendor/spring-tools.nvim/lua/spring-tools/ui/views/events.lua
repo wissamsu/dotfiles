@@ -69,6 +69,13 @@ function M:load_items()
     append_section(M.items, "scheduled", "Scheduled Tasks", items.scheduled)
     append_section(M.items, "messaging", "Messaging Listeners", items.messaging)
     append_section(M.items, "listeners", "Event Listeners", items.listeners)
+    local ok_asp, aspects_mod = pcall(require, "spring-tools.aspects")
+    if ok_asp then
+      local asp_items = aspects_mod.build_index(root)
+      if asp_items and #asp_items > 0 then
+        append_section(M.items, "aspects", "Hidden Behavior", asp_items)
+      end
+    end
     return
   end
 

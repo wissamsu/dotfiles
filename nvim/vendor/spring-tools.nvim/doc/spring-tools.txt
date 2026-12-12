@@ -74,6 +74,36 @@ Core:
   :SpringRefresh               Refresh all indexes                *SpringRefresh*
   :SpringClearCache            Clear all caches                   *SpringClearCache*
   :SpringInit                  Spring Initializr view             *SpringInit*
+  :SpringActuator              Live Actuator console              *SpringActuator*
+  :SpringActuatorRefresh       Refetch live Actuator sections     *SpringActuatorRefresh*
+  :SpringActuatorProfile [p|url]  Actuator base URL / remote profile *SpringActuatorProfile*
+  :SpringDebug                 Debug main class (nvim-dap)        *SpringDebug*
+  :SpringDebugTest[Method]     Debug test class/method            *SpringDebugTest*
+  :SpringDebugAttach           Attach to remote JVM (JDWP)        *SpringDebugAttach*
+  :SpringDebugFlags            Copy JDWP agent flags              *SpringDebugFlags*
+  :SpringDoctor                Environment self-check             *SpringDoctor*
+  :SpringConfigEffective [p]   Effective config for a profile     *SpringConfigEffective*
+  :SpringConfigUsages [q]      @Value injection usages            *SpringConfigUsages*
+  :SpringDependencies          Declared deps + duplicates         *SpringDependencies*
+  :SpringDependencyTree        Dependency tree                    *SpringDependencyTree*
+  :SpringOutdated              Outdated dependencies              *SpringOutdated*
+  :SpringUnusedDeps            Unused dependencies                *SpringUnusedDeps*
+  :SpringEntities              Entities/repos/migrations picker   *SpringEntities*
+  :SpringData                  Persistence sidebar view           *SpringData*
+  :SpringOpenApiEndpoints      Browse spec endpoints              *SpringOpenApiEndpoints*
+  :SpringOpenApiDrift          Spec vs code drift                 *SpringOpenApiDrift*
+  :SpringOpenApiImport         Import spec as saved requests      *SpringOpenApiImport*
+  :SpringBeanGraph [fmt] [f]   Export bean graph mermaid/plantuml/dot *SpringBeanGraph*
+  :SpringAspects               @Transactional/@Cacheable/... map  *SpringAspects*
+  :SpringTestTag [tag]         Run by JUnit tag                   *SpringTestTag*
+  :SpringTestFlaky             Flaky tests across runs            *SpringTestFlaky*
+  :SpringTestSlow              Slowest tests                      *SpringTestSlow*
+  :SpringRequestHistory        HTTP response history              *SpringRequestHistory*
+  :SpringGraphqlInvoke [q]     Invoke GraphQL operation           *SpringGraphqlInvoke*
+  :SpringGrpcInvoke svc/meth   Invoke gRPC method (grpcurl)       *SpringGrpcInvoke*
+  :SpringWebSocket [url]       Send WebSocket message (websocat)  *SpringWebSocket*
+  :SpringScaffoldFeature [n]   Vertical-slice scaffold            *SpringScaffoldFeature*
+  :SpringScaffoldTest          Mirror test for current class      *SpringScaffoldTest*
 
 ==============================================================================
 4. SIDEBAR KEYMAPS                                            *spring-tools-keymaps*
@@ -101,6 +131,12 @@ Tests       Test classes/methods with per-method results; r = rerun failed
 Config      application.* properties plus @ConfigurationProperties metadata.
 Events      @Scheduled tasks, Kafka/Rabbit/JMS/SQS listeners, @EventListener.
 Init        Spring Initializr project generator.
+Actuator    Live console: health components, live beans (+static diff),
+            conditions, env, configprops, loggers (set/reset), metrics
+            (detail + sparkline), caches (clear), gateway routes,
+            scheduled tasks, thread dump, startup timeline, heap dump.
+Data        JPA entities (fields/relations), Spring Data repositories,
+            Flyway/Liquibase migrations.
 
 ==============================================================================
 6. LIVE DISCOVERY                                               *spring-tools-live*
@@ -151,6 +187,28 @@ Options live under setup({ ... }); notable keys:
   config_metadata.diagnostics  Lint unknown spring.* keys in config buffers
                                (default false, opt-in).
   endpoints.grpc_port          Default gRPC port for copy-grpcurl commands.
+  actuator.base_url            Base URL for live Actuator (default localhost:<port>).
+  actuator.profiles            Named remote base URLs, e.g. { staging = "https://…" }.
+  http_client.env_files        .env files for {{var}} substitution in requests.
+  http_client.auth_profiles    Named auth profiles (bearer/basic/api-key headers).
+  debug.host / debug.port      JDWP attach defaults (localhost:5005).
+  sidebar.keymaps.switch_actuator / switch_data
+                               Tab keys for the Actuator (8) and Data (9) views.
+
+Requests support {{var}} and ${var} substitution from .env files, plus named
+auth profiles. Responses (status/time/size) are recorded and browsable via
+:SpringRequestHistory. GraphQL and gRPC endpoints can be invoked in place;
+WebSocket sends use websocat when available.
+
+Tests record per-test duration/outcome history (Surefire/Gradle XML), powering
+:SpringTestFlaky and :SpringTestSlow; :SpringTestTag runs by JUnit tag.
+
+Functional WebFlux routes (RouterFunction/RequestPredicates) and @FeignClient
+interfaces are discovered alongside annotation endpoints (Java and Kotlin).
+
+:SpringScaffoldFeature creates entity+repository+service+controller+DTO+test;
+individual kinds also include entity, dto (record), configprops, feign,
+advice, kafka_producer, kafka_consumer and test.
 
 Kotlin files (*.kt) are supported throughout: endpoints, beans, tests,
 config classes, events, and scaffolding (matches the current buffer type).

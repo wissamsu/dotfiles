@@ -120,5 +120,255 @@ if ok_s then
   check("sample json body", body ~= nil and body:find('"name"') ~= nil and body:find('"age"') ~= nil, body)
 end
 
+-- WebFlux functional endpoints (Java + Kotlin)
+local rparsed = jp.parse_file(fixtures .. "/java/com/example/RouterConfig.java")
+check("functional router parsed", rparsed ~= nil)
+if rparsed then
+  local eps = jp.find_endpoints(rparsed, fixtures .. "/java/com/example/RouterConfig.java")
+  local paths = {}
+  for _, e in ipairs(eps) do paths[e.method .. " " .. e.path] = e end
+  check("functional GET", paths["GET /functional/items"] ~= nil, vim.inspect(vim.tbl_keys(paths)))
+  check("functional POST", paths["POST /functional/items"] ~= nil, vim.inspect(vim.tbl_keys(paths)))
+  check("functional source tag", paths["GET /functional/items"] ~= nil and paths["GET /functional/items"].source == "functional")
+  rparsed:cleanup()
+end
+local krt = jp.parse_file(fixtures .. "/kotlin/com/example/KtRouter.kt")
+if krt then
+  local eps = jp.find_endpoints(krt, fixtures .. "/kotlin/com/example/KtRouter.kt")
+  local found = false
+  for _, e in ipairs(eps) do if e.method == "GET" and e.path == "/kt/functional" then found = true end end
+  check("kotlin functional GET", found, vim.inspect(eps))
+  krt:cleanup()
+else
+  check("kotlin functional GET", false, "parse nil")
+end
+
+-- Feign clients (Java)
+local fparsed = jp.parse_file(fixtures .. "/java/com/example/UserClient.java")
+check("feign parsed", fparsed ~= nil)
+if fparsed then
+  local clients = jp.find_feign_clients(fparsed, fixtures .. "/java/com/example/UserClient.java")
+  check("feign client count", #clients == 1, #clients)
+  if clients[1] then
+    check("feign service", clients[1].service == "user-service", clients[1].service)
+    check("feign base path", clients[1].base_path == "/api/users", clients[1].base_path)
+    check("feign method", #clients[1].methods == 1 and clients[1].methods[1].method == "GET"
+      and clients[1].methods[1].path == "/api/users/{id}", vim.inspect(clients[1].methods))
+  end
+  fparsed:cleanup()
+end
+
+-- Persistence: entity + repository + trace
+local ok_per, persistence = pcall(require, "spring-tools.persistence")
+check("persistence loads", ok_per)
+if ok_per then
+  persistence.build_index(fixtures .. "/java")
+  local ent, repo = nil, nil
+  for _, e in ipairs(persistence.entities) do if e.name == "Product" then ent = e end end
+  for _, r in ipairs(persistence.repositories) do if r.name == "ProductRepository" then repo = r end end
+  check("persistence entity", ent ~= nil)
+  check("persistence entity table", ent ~= nil and ent.table == "products", ent and ent.table)
+  check("persistence entity id", ent ~= nil and ent.id_field == "id", ent and ent.id_field)
+  check("persistence repository", repo ~= nil and repo.entity == "Product", repo and repo.entity)
+  local trace = persistence.trace("Product", { root = fixtures .. "/java" })
+  local trace_text = table.concat(trace, "\n")
+  check("persistence trace lists repo", trace_text:find("ProductRepository") ~= nil, trace_text)
+end
+
+-- Bean graph export (pure builders on a synthetic index)
+local ok_beans, beans_mod = pcall(require, "spring-tools.beans")
+check("beans graph loads", ok_beans)
+if ok_beans then
+  local saved = beans_mod.beans
+  beans_mod.beans = {
+    { name = "OrderService", type = "services", dependencies = { "ProductRepository" }, annotation_names = { "Service", "Lazy" } },
+    { name = "ProductRepository", type = "repositories", dependencies = {} },
+  }
+  local mm = beans_mod.graph_mermaid()
+  check("bean graph mermaid edge", mm:find("OrderService --> ProductRepository", 1, true) ~= nil, mm)
+  check("bean graph mermaid lazy attr", mm:find("@Lazy") ~= nil, mm)
+  local pu = beans_mod.graph_plantuml()
+  check("bean graph plantuml", pu:find("@startuml") ~= nil and pu:find("OrderService --> ProductRepository", 1, true) ~= nil, pu)
+  local dot = beans_mod.graph_dot()
+  check("bean graph dot", dot:find("digraph") ~= nil and dot:find("OrderService -> ProductRepository", 1, true) ~= nil, dot)
+  beans_mod.beans = saved
+end
+
+-- Effective config: precedence, placeholders, masking, @Value usages
+local ok_ce, ce = pcall(require, "spring-tools.config_effective")
+check("config_effective loads", ok_ce)
+if ok_ce then
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp .. "/src/main/resources", "p")
+  vim.fn.writefile({ "server.port=8080", "app.name=${APP_NAME:fallback}", "db.password=secret1", "only.base=x" },
+    tmp .. "/src/main/resources/application.properties")
+  vim.fn.writefile({ "server.port=9090", "db.password=secret2" },
+    tmp .. "/src/main/resources/application-prod.properties")
+  vim.fn.writefile({ "@Value(\"${app.name:demo}\") String name;" }, tmp .. "/Foo.java")
+  local eff = ce.effective(tmp, { profile = "prod", env_extra = {} })
+  local by_key = {}
+  for _, e in ipairs(eff) do by_key[e.key] = e end
+  check("effective profile wins", by_key["server.port"] ~= nil and by_key["server.port"].value == "9090", vim.inspect(by_key["server.port"]))
+  check("effective placeholder default", by_key["app.name"] ~= nil and by_key["app.name"].value == "fallback", vim.inspect(by_key["app.name"]))
+  check("effective secret masked", by_key["db.password"] ~= nil and by_key["db.password"].display == "******", vim.inspect(by_key["db.password"]))
+  check("effective base key kept", by_key["only.base"] ~= nil and by_key["only.base"].value == "x")
+  local usages = ce.value_usages(tmp)
+  check("config @Value usage", #usages == 1 and usages[1].key == "app.name", vim.inspect(usages))
+end
+
+-- OpenAPI static: JSON spec -> endpoints, YAML spec -> endpoints, drift
+local ok_oa, openapi = pcall(require, "spring-tools.openapi")
+check("openapi loads", ok_oa)
+if ok_oa then
+  local spec = { paths = { ["/api/users"] = { get = { operationId = "listUsers" }, post = { operationId = "createUser" } },
+    ["/api/users/{id}"] = { get = { operationId = "getUser" } } } }
+  local eps = openapi._from_spec(spec, "test.json")
+  check("openapi endpoints", #eps == 3, #eps)
+  local yaml_eps = openapi._parse_yaml_spec({
+    "openapi: 3.0.0", "paths:", "  /api/things:", "    get:", "      operationId: listThings",
+    "    post:", "      operationId: createThing", "  /api/things/{id}:", "    delete:", "      operationId: deleteThing",
+  })
+  local yeps = openapi._from_spec(yaml_eps, "test.yaml")
+  check("openapi yaml endpoints", #yeps == 3 and yeps[3].operation_id == "deleteThing", vim.inspect(yeps))
+  local drift = openapi._drift({ { method = "GET", path = "/nope" } }, fixtures .. "/java")
+  check("openapi drift missing", #drift.missing_in_code == 1 and drift.missing_in_code[1].path == "/nope", vim.inspect(drift))
+  check("openapi drift extra found", #drift.extra_in_code > 0, vim.inspect(drift.extra_in_code))
+end
+
+-- HTTP env substitution + auth profiles
+local ok_he, http_env = pcall(require, "spring-tools.http_env")
+check("http_env loads", ok_he)
+if ok_he then
+  local out, missing = http_env.substitute("Bearer {{token}} ${HOST}", { token = "abc", HOST = "localhost" })
+  check("http_env substitute", out == "Bearer abc localhost" and #missing == 0, out)
+  local out2, m2 = http_env.substitute("{{nope}}", {})
+  check("http_env missing tracked", #m2 == 1 and out2 == "{{nope}}", out2)
+  require("spring-tools.config").options.http_client.auth_profiles = {
+    dev = { bearer = "tok123" }, basicp = { username = "u", password = "p" },
+  }
+  local h = http_env.auth_headers("dev", {})
+  check("http_env bearer header", h ~= nil and h[1] == "Authorization: Bearer tok123", vim.inspect(h))
+  local h2 = http_env.auth_headers("basicp", {})
+  check("http_env basic header", h2 ~= nil and h2[1]:find("^Authorization: Basic ") ~= nil, vim.inspect(h2))
+end
+
+-- Runtime invoke builders exist (no network)
+local ok_rt, runtime = pcall(require, "spring-tools.runtime")
+check("runtime invoke fns", ok_rt and type(runtime.invoke_graphql) == "function"
+  and type(runtime.invoke_grpc) == "function" and type(runtime.websocket_send) == "function")
+
+-- Test history: record -> flaky + slowest
+local ok_th, th = pcall(require, "spring-tools.test_history")
+check("test_history loads", ok_th)
+if ok_th then
+  local saved_cache = require("spring-tools.config").options.cache_dir
+  local tmpcache = vim.fn.tempname()
+  vim.fn.mkdir(tmpcache, "p")
+  require("spring-tools.config").options.cache_dir = tmpcache
+  th.record({ FooTest = { a = "passed", b = "failed" } }, { ["FooTest#a"] = 1.5, ["FooTest#b"] = 4.0 }, "/tmp/proj")
+  th.record({ FooTest = { b = "passed" } }, { ["FooTest#b"] = 3.0 }, "/tmp/proj")
+  local flaky = th.flaky_list("/tmp/proj")
+  check("test_history flaky detected", #flaky == 1 and flaky[1].key == "FooTest#b", vim.inspect(flaky))
+  local slow = th.slowest("/tmp/proj")
+  check("test_history slowest", #slow >= 1 and slow[1].key == "FooTest#b", vim.inspect(slow))
+  check("tests run_by_tag exposed", type(tests.run_by_tag) == "function")
+  require("spring-tools.config").options.cache_dir = saved_cache
+end
+
+-- Scaffold v2: templates render, feature slice writes files in a temp project
+local ok_sc, scaffold = pcall(require, "spring-tools.scaffold")
+check("scaffold v2 loads", ok_sc)
+if ok_sc then
+  for _, kind in ipairs({ "entity", "feign", "advice", "configprops", "kafka_producer", "kafka_consumer", "dto", "test" }) do
+    local ok_r, lines = pcall(scaffold._render, kind, "Widget", false)
+    check("scaffold render " .. kind, ok_r and type(lines) == "table" and #lines > 3, ok_r and vim.inspect(lines) or lines)
+  end
+  local klines = scaffold._render("feign", "Widget", true)
+  local ktext = table.concat(klines, "\n")
+  check("scaffold kotlin feign interface", ktext:find("interface WidgetClient") ~= nil, ktext)
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp .. "/src/main/java/com/example", "p")
+  vim.fn.writefile({ "<project></project>" }, tmp .. "/pom.xml")
+  vim.fn.writefile({ "package com.example;", "", "public class Existing {}" }, tmp .. "/src/main/java/com/example/Existing.java")
+  local created = scaffold.scaffold_feature("Order", tmp, false)
+  check("scaffold feature files", #created == 6, vim.inspect(created))
+  local all_exist = true
+  for _, f in ipairs(created) do if vim.fn.filereadable(f) ~= 1 then all_exist = false end end
+  check("scaffold feature on disk", all_exist)
+end
+
+-- Dependencies: pom parsing + duplicates
+local ok_dep, deps = pcall(require, "spring-tools.dependencies")
+check("dependencies loads", ok_dep)
+if ok_dep then
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp, "p")
+  vim.fn.writefile({
+    "<project><dependencies>",
+    "<dependency><groupId>org.a</groupId><artifactId>lib</artifactId><version>1.0</version></dependency>",
+    "<dependency><groupId>org.a</groupId><artifactId>lib</artifactId><version>2.0</version></dependency>",
+    "<dependency><groupId>org.b</groupId><artifactId>other</artifactId></dependency>",
+    "</dependencies></project>",
+  }, tmp .. "/pom.xml")
+  local list = deps._parse_pom(tmp)
+  check("deps pom parsed", #list == 3, #list)
+  local dups = deps.duplicates(list)
+  check("deps duplicates found", #dups == 1 and dups[1].artifact == "lib", vim.inspect(dups))
+end
+
+-- Aspects (hidden behavior) scan
+local ok_asp, aspects = pcall(require, "spring-tools.aspects")
+check("aspects loads", ok_asp)
+if ok_asp then
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp .. "/src/main/java/com/example", "p")
+  vim.fn.writefile({ "<project></project>" }, tmp .. "/pom.xml")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.transaction.annotation.Transactional;",
+    "import org.springframework.cache.annotation.Cacheable;",
+    "public class Demo {",
+    "    @Transactional",
+    "    public void save() {}",
+    "    @Cacheable",
+    "    public String find() { return \"\"; }",
+    "}",
+  }, tmp .. "/src/main/java/com/example/Demo.java")
+  local items = aspects.build_index(tmp)
+  local kinds = {}
+  for _, it in ipairs(items) do kinds[it.annotation] = true end
+  check("aspects transactional", kinds.Transactional == true, vim.inspect(items))
+  check("aspects cacheable", kinds.Cacheable == true, vim.inspect(items))
+end
+
+-- Actuator live: secret masking + metric sparkline + base url profiles
+local ok_al2, al2 = pcall(require, "spring-tools.actuator_live")
+check("actuator_live helpers", ok_al2 and type(al2._is_secret_key) == "function" and type(al2.base_url) == "function")
+if ok_al2 then
+  check("actuator secret key", al2._is_secret_key("db.password") == true and al2._is_secret_key("server.port") == false)
+  check("actuator mask", al2._mask("api.token", "xyz") == "******")
+  local ok_av, aview = pcall(require, "spring-tools.ui.views.actuator")
+  check("actuator view loads + sparkline", ok_av and aview._metric_sparkline({ 0, 5, 10 }):find("▁") ~= nil)
+end
+
+-- Doctor + debug config builders (no side effects)
+local ok_doc, doctor = pcall(require, "spring-tools.doctor")
+check("doctor loads", ok_doc)
+if ok_doc then
+  local results = doctor.checks(fixtures .. "/java")
+  local has_java, has_curl = false, false
+  for _, r in ipairs(results) do if r.item == "java" then has_java = true end; if r.item == "curl" then has_curl = true end end
+  check("doctor checks java+curl", has_java and has_curl, vim.inspect(results))
+end
+local ok_dbg, dbg = pcall(require, "spring-tools.debug_launch")
+check("debug_launch loads", ok_dbg)
+if ok_dbg then
+  local cfg = dbg.launch_config({ root = "/tmp/p", name = "p" }, { mainClass = "com.example.App" })
+  check("debug launch config", cfg.type == "java" and cfg.mainClass == "com.example.App" and cfg.request == "launch", vim.inspect(cfg))
+  local att = dbg.attach_config({ port = 6006 })
+  check("debug attach config", att.request == "attach" and att.port == 6006, vim.inspect(att))
+  check("debug jdwp flags", dbg.jdwp_agent({ port = 5005 }):find("address=%*:5005") ~= nil, dbg.jdwp_agent({ port = 5005 }))
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end

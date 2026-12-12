@@ -305,6 +305,14 @@ function M._send_resolved(endpoint, extra_args, path)
   end
 
   local url = "http://localhost:" .. port .. path
+  -- {{var}} / ${var} substitution from .env + auth profiles (see http_env)
+  do
+    local applied, missing = require("spring-tools.http_env").apply(extra_args, endpoint.project_root)
+    extra_args = applied
+    if missing and #missing > 0 then
+      utils.notify("Unresolved variables: " .. table.concat(missing, ", ") .. " (set them in .env)", vim.log.levels.WARN)
+    end
+  end
   local cmd = string.format(
     "curl -s --connect-timeout 5 --max-time 30 -w '\\n\\n--- RESPONSE ---\\nHTTP_CODE:%%{http_code}\\nTIME:%%{time_total}s\\nSIZE:%%{size_download} bytes' %s -X %s '%s'",
     extra_args, endpoint.method, url
@@ -366,6 +374,13 @@ end
 function M._show_response(endpoint, port, body, meta, extra_args, resolved_path, verbose_out, main_win, orig_buf)
   resolved_path = resolved_path or endpoint.path
   verbose_out = verbose_out or ""
+  pcall(function()
+    require("spring-tools.requests").record_history({
+      method = endpoint.method, path = resolved_path, project_root = endpoint.project_root,
+      args = extra_args, status = meta and meta.HTTP_CODE, time = meta and meta.TIME,
+      size = meta and meta.SIZE, at = os.time(),
+    })
+  end)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].modifiable = true
@@ -436,6 +451,76 @@ function M._show_response(endpoint, port, body, meta, extra_args, resolved_path,
       M.send(endpoint, input, resolved_path)
     end, resolved_path)
   end, { buffer = buf, silent = true, nowait = true, desc = "Re-send request" })
+end
+
+-- ---------------------------------------------------------------------------
+-- GraphQL / gRPC / WebSocket invocation helpers (interactive prompts)
+-- ---------------------------------------------------------------------------
+
+local function show_text(title, text)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "nofile"
+  local lines = { title, "" }
+  for line in tostring(text):gmatch("[^\n]+") do lines[#lines + 1] = line end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].filetype = "json"
+  vim.cmd("vertical sbuffer " .. buf)
+  vim.keymap.set("n", "q", "<cmd>close<CR>", { buffer = buf, silent = true, nowait = true })
+  return buf
+end
+
+function M.send_graphql(endpoint, query, variables)
+  local ports = require("spring-tools.ports")
+  local root = endpoint.project_root or utils.find_project_root(vim.fn.getcwd())
+  local port = ports.get_http_port(root) or "8080"
+  local path = endpoint.path or ports.get_graphql_path(root)
+  local name = endpoint.name or endpoint.operation or "operation"
+  local op = (endpoint.operation or "QUERY"):lower()
+  query = query or (op .. " { " .. name .. " }")
+  require("spring-tools.runtime").invoke_graphql(port, path, query, variables, function(data, err, raw)
+    if err and not data then utils.notify(err, vim.log.levels.WARN); return end
+    local text = data and vim.inspect(data) or raw
+    if data then text = vim.json.encode(data) end
+    show_text("GraphQL " .. op .. " " .. name, text)
+    pcall(function()
+      require("spring-tools.requests").record_history({
+        method = "GRAPHQL", path = path, project_root = root, args = query, at = os.time() })
+    end)
+  end)
+end
+
+function M.send_grpc(endpoint, payload)
+  local ports = require("spring-tools.ports")
+  local root = endpoint.project_root or utils.find_project_root(vim.fn.getcwd())
+  local port = ports.get_grpc_port(root)
+  local service = endpoint.full_service or endpoint.service
+  local method = endpoint.rpc or endpoint.method_name
+  if not service or not method then utils.notify("No gRPC service/method on endpoint", vim.log.levels.WARN); return end
+  require("spring-tools.runtime").invoke_grpc(port, service, method, payload or "{}", function(out, err)
+    if err then utils.notify(err, vim.log.levels.WARN); return end
+    show_text("gRPC " .. service .. "/" .. method, out)
+    pcall(function()
+      require("spring-tools.requests").record_history({
+        method = "GRPC", path = endpoint.path or ("/" .. service .. "/" .. method),
+        project_root = root, args = payload or "{}", at = os.time() })
+    end)
+  end)
+end
+
+function M.send_websocket(url, message)
+  local ports = require("spring-tools.ports")
+  local root = utils.find_project_root(vim.fn.getcwd())
+  local port = ports.get_http_port(root) or "8080"
+  url = url or ("ws://localhost:" .. port .. "/ws")
+  require("spring-tools.runtime").websocket_send(url, message or "hello", function(reply, err)
+    if err then utils.notify(err, vim.log.levels.WARN); return end
+    show_text("WebSocket " .. url, reply)
+    pcall(function()
+      require("spring-tools.requests").record_history({
+        method = "WS", path = url, project_root = root, args = message, at = os.time() })
+    end)
+  end)
 end
 
 return M

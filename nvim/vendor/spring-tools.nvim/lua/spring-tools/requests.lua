@@ -207,4 +207,67 @@ function M.pick(root)
   end)
 end
 
+-- ---------------------------------------------------------------------------
+-- Response history (status/time/size per send, newest first, capped)
+-- ---------------------------------------------------------------------------
+
+local HISTORY_CAP = 200
+
+local function history_store()
+  if not utils.cache.data then utils.cache.data = {} end
+  if not utils.cache.data.response_history_v1 then utils.cache.data.response_history_v1 = {} end
+  return utils.cache.data.response_history_v1
+end
+
+function M.record_history(entry)
+  local hist = history_store()
+  table.insert(hist, 1, {
+    method = entry.method, path = entry.path, project_root = entry.project_root,
+    args = entry.args, status = entry.status, time = entry.time, size = entry.size,
+    at = entry.at or os.time(),
+  })
+  while #hist > HISTORY_CAP do table.remove(hist) end
+  save_cache()
+end
+
+function M.history(project_root)
+  local out = {}
+  for _, e in ipairs(history_store()) do
+    if not project_root or not e.project_root or e.project_root == project_root then
+      out[#out + 1] = e
+    end
+  end
+  return out
+end
+
+function M.pick_history(root)
+  local hist = M.history(root)
+  if #hist == 0 then utils.notify("No request history yet", vim.log.levels.INFO); return end
+  utils.pick(hist, {
+    prompt_title = " Request History (" .. #hist .. ") ",
+    entry_maker = function(e)
+      return {
+        value = e,
+        display = ("%-8s %-40s %s  %s  %s"):format(
+          tostring(e.method), tostring(e.path),
+          e.status and ("→ " .. e.status) or "→ ?", e.time or "", e.size or ""),
+        ordinal = tostring(e.method) .. " " .. tostring(e.path),
+      }
+    end,
+  }, function(e)
+    vim.ui.select({ "Re-send", "Copy curl args", "Show detail" }, { prompt = tostring(e.method) .. " " .. tostring(e.path) .. ": " },
+      function(choice)
+        if not choice then return end
+        if choice == "Re-send" then
+          M.send({ method = e.method, path = e.path, project_root = e.project_root }, e.args or "", e.path)
+        elseif choice:find("Copy") then
+          vim.fn.setreg("+", e.args or "")
+          utils.notify("Curl args copied")
+        else
+          utils.notify(vim.inspect(e))
+        end
+      end)
+  end)
+end
+
 return M

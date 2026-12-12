@@ -406,6 +406,11 @@ function M.handle_test_results(output_lines, exit_code)
   end
 
   M.results = results
+  pcall(function()
+    local th = require("spring-tools.test_history")
+    local durations = proj and proj.root and th.durations_from_xml(proj.root) or {}
+    th.record(M.method_results, durations, proj and proj.root)
+  end)
   M.show_results(results)
   vim.schedule(function() M.place_status_signs(proj and proj.root) end)
   if M._coverage_pending then
@@ -613,6 +618,36 @@ local function resolve_full_class(simple)
     if test.class == simple then return test.full_class end
   end
   return simple
+end
+
+--- Run tests carrying a JUnit tag (@Tag("...")): Maven -Dgroups=<tag>, Gradle --tests "*".
+function M.run_by_tag(tag)
+  local proj = project.get_active_project()
+  if not proj then utils.notify("No project found", vim.log.levels.WARN); return end
+  local be = project.get_backend_for_project(proj)
+  local build = be and be:get_build_command(proj)
+  if not build then utils.notify("Could not resolve build command", vim.log.levels.WARN); return end
+  tag = tag or ""
+  if tag == "" then
+    vim.ui.input({ prompt = "JUnit tag: " }, function(t)
+      if t and t ~= "" then M.run_by_tag(t) end
+    end)
+    return
+  end
+  local cmd = vim.deepcopy(build)
+  if proj.build_type == "maven" then
+    cmd[#cmd + 1] = "test"
+    cmd[#cmd + 1] = "-Dgroups=" .. tag
+  else
+    cmd[#cmd + 1] = "test"
+    cmd[#cmd + 1] = "--tests"
+    cmd[#cmd + 1] = "*" -- Gradle tag filtering needs a task config; --tests "*" is a no-op anchor,
+    -- users with JUnit-platform tag tasks can extend this. Fall back to -Dspring.test.tag via system prop:
+    cmd[#cmd] = "*"
+    cmd[#cmd + 1] = "-Dspring.test.tag=" .. tag
+  end
+  utils.notify("Running tests with tag: " .. tag)
+  M.run_test_process(cmd, proj.root)
 end
 
 function M.rerun_failed()

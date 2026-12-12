@@ -13,7 +13,7 @@ M.selected_row = nil
 M.views = {}
 M.ns = vim.api.nvim_create_namespace("spring_tools_sidebar")
 
-M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events" }
+M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events", "actuator", "data" }
 M.tab_labels = {
   dashboard = "Dashboard",
   beans = "Beans",
@@ -22,6 +22,8 @@ M.tab_labels = {
   config = "Config",
   initializer = "Initializer",
   events = "Events",
+  actuator = "Actuator",
+  data = "Data",
 }
 
 -- Short labels shown under each tab number in the tab grid.
@@ -33,6 +35,8 @@ M.tab_short_labels = {
   config = "Conf",
   initializer = "Init",
   events = "Evts",
+  actuator = "Actr",
+  data = "Data",
 }
 
 -- Sidebar keymap option that selects each tab (displayed as its number).
@@ -44,6 +48,8 @@ M.tab_keymap_names = {
   config = "switch_config",
   initializer = "switch_init",
   events = "switch_events",
+  actuator = "switch_actuator",
+  data = "switch_data",
 }
 
 local function buf_is_valid()
@@ -372,6 +378,12 @@ function M.setup_keymaps()
   if km.switch_events then
     bmap(km.switch_events, [[:lua require('spring-tools.ui.sidebar').switch_view('events')<CR>]])
   end
+  if km.switch_actuator then
+    bmap(km.switch_actuator, [[:lua require('spring-tools.ui.sidebar').switch_view('actuator')<CR>]])
+  end
+  if km.switch_data then
+    bmap(km.switch_data, [[:lua require('spring-tools.ui.sidebar').switch_view('data')<CR>]])
+  end
   if km.tab_next then
     bmap(km.tab_next, [[:lua require('spring-tools.ui.sidebar').tab_next()<CR>]])
   end
@@ -424,7 +436,7 @@ function M.show_help()
     { "  Navigation", "SpringToolsAccent" },
     { "    j/k     Move selection", "" },
     { "    h/l     Switch tabs", "" },
-    { "    1-7     Jump to tab", "" },
+    { "    1-9     Jump to tab", "" },
     { "    </>     Jump foldable headers", "" },
     { "", "" },
     { "  Folds", "SpringToolsAccent" },

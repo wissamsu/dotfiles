@@ -127,6 +127,38 @@ function M.collect()
         line = ep.line,
       }
     end
+    for _, c in ipairs(endpoints_mod.feign_clients or {}) do
+      entries[#entries + 1] = {
+        type = "endpoint",
+        icon = get_icon("endpoint"),
+        label = prefix .. "Feign " .. c.name .. (c.service and (" (" .. c.service .. ")") or ""),
+        detail = c.base_path or "",
+        file = c.file,
+        line = c.line,
+      }
+    end
+  end
+
+  -- Persistence (entities / repositories)
+  local per_ok, persistence_mod = pcall(require, "spring-tools.persistence")
+  if per_ok and persistence_mod then
+    persistence_mod.build_index(root)
+    for _, e in ipairs(persistence_mod.entities or {}) do
+      entries[#entries + 1] = {
+        type = "bean", icon = get_icon("bean"),
+        label = prefix .. "Entity " .. e.name,
+        detail = e.table or "",
+        file = e.file, line = e.line,
+      }
+    end
+    for _, r in ipairs(persistence_mod.repositories or {}) do
+      entries[#entries + 1] = {
+        type = "bean", icon = get_icon("bean"),
+        label = prefix .. "Repository " .. r.name,
+        detail = r.entity or "",
+        file = r.file, line = r.line,
+      }
+    end
   end
 
   -- Tests

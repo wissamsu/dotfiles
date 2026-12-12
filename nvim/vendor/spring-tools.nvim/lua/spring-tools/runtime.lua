@@ -133,4 +133,67 @@ function M.introspect_graphql(port, path, cb)
   end)
 end
 
+--- Invoke a GraphQL operation. query is a full GraphQL document string;
+--- variables is a Lua table or nil. cb(decoded_or_nil, err, raw)
+function M.invoke_graphql(port, path, query, variables, cb, opts)
+  opts = opts or {}
+  port = tostring(port or "8080")
+  path = path or "/graphql"
+  local payload = vim.json.encode({ query = query, variables = variables })
+  run({
+    "curl", "-s", "--connect-timeout", "3", "--max-time", tostring(opts.timeout or 30),
+    "-X", "POST", "http://localhost:" .. port .. path,
+    "-H", "Content-Type: application/json",
+    "--data-raw", payload,
+  }, function(code, out, err)
+    if code ~= 0 or out == "" then
+      if cb then cb(nil, err ~= "" and err or ("GraphQL request failed (" .. code .. ")"), out) end
+      return
+    end
+    local ok, data = pcall(vim.json.decode, out)
+    if cb then cb(ok and data or nil, ok and nil or "invalid JSON response", out) end
+  end)
+end
+
+--- Invoke a gRPC method via grpcurl. service is the fully-qualified service
+--- (e.g. "com.example.Greeter"), method the rpc name, payload a JSON string.
+--- cb(stdout_or_nil, err)
+function M.invoke_grpc(port, service, method, payload, cb, opts)
+  opts = opts or {}
+  port = tostring(port or "9090")
+  if vim.fn.executable("grpcurl") ~= 1 then
+    if cb then cb(nil, "grpcurl is not installed (:SpringDoctor for details)") end
+    return
+  end
+  local address = opts.address or ("localhost:" .. port)
+  local cmd = { "grpcurl", "-plaintext", "-max-time", tostring(opts.timeout or 30) }
+  if opts.headers then
+    for _, h in ipairs(opts.headers) do table.insert(cmd, "-H"); table.insert(cmd, h) end
+  end
+  table.insert(cmd, "-d"); table.insert(cmd, payload or "{}")
+  table.insert(cmd, address)
+  table.insert(cmd, service .. "/" .. method)
+  run(cmd, function(code, out, err)
+    if cb then cb(code == 0 and out or nil, code ~= 0 and (err ~= "" and err or ("grpcurl exited " .. code)) or nil) end
+  end)
+end
+
+--- Send one WebSocket text message via websocat and return the first reply.
+--- URL like ws://localhost:8080/ws ; cb(reply_or_nil, err)
+function M.websocket_send(url, message, cb, opts)
+  opts = opts or {}
+  if vim.fn.executable("websocat") ~= 1 then
+    if cb then cb(nil, "websocat is not installed (optional — see :SpringDoctor)") end
+    return
+  end
+  url = url:gsub("^http://", "ws://"):gsub("^https://", "wss://")
+  local cmd = { "websocat", "-n", "-t", url }
+  -- websocat reads messages on stdin; with -n (no stdin echo) send via sh pipe.
+  local shell = ("printf %s " .. vim.fn.shellescape(message) .. " | timeout %ds websocat -n -t %s 2>/dev/null | head -c 8192")
+    :format(tostring(opts.timeout or 10), vim.fn.shellescape(url))
+  run({ "sh", "-c", shell }, function(code, out, err)
+    if cb then cb(out ~= "" and out or nil, out == "" and (err ~= "" and err or "no reply (websocat exit " .. code .. ")") or nil) end
+  end)
+end
+
 return M

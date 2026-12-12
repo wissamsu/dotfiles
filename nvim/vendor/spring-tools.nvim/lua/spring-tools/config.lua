@@ -29,6 +29,8 @@ M.defaults = {
       switch_config = "5",
       switch_init = "6",
       switch_events = "7",
+      switch_actuator = "8",
+      switch_data = "9",
       tab_next = "l",
       tab_prev = "h",
       show_help = "?",
@@ -46,6 +48,27 @@ M.defaults = {
   endpoints = {
     grpc_port = "9090",
     graphql_path = "/graphql",
+  },
+  actuator = {
+    base_url = nil,        -- e.g. "http://localhost:8080" or a remote https URL
+    profiles = {},         -- { staging = "https://staging.example.com", prod = "https://..." }
+    timeout = 10,          -- seconds
+  },
+  http_client = {
+    -- .env files (relative to project root) used for {{var}} / ${var} substitution
+    env_files = { ".env", ".env.local" },
+    -- Named auth profiles applied via :SpringRequests / endpoint send actions.
+    -- auth_profiles = {
+    --   dev = { bearer = "token" },                       -- or { token_env = "DEV_TOKEN" }
+    --   basic = { username = "user", password_env = "APP_PASSWORD" },
+    --   apikey = { header = "X-API-Key", env = "API_KEY" },
+    -- }
+    auth_profiles = {},
+  },
+  debug = {
+    host = "localhost",
+    port = 5005,
+    vm_args = "",
   },
   config_metadata = {
     diagnostics = false,

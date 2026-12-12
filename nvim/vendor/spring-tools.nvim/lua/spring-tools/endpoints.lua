@@ -200,10 +200,11 @@ function M.scan_endpoints(dir)
     return {}
   end
 
-  local cache_key = "endpoint_index_v2:" .. project_root
+  local cache_key = "endpoint_index_v3:" .. project_root
   local cached = utils.cache.data and utils.cache.data[cache_key]
   if cached and type(cached) == "table" and cached.rest and cache_is_valid(cached) then
     M.endpoints = cached.rest
+    M.feign_clients = cached.feign or {}
     M.grpc_endpoints = cached.grpc or {}
     M.graphql_endpoints = cached.graphql or {}
     local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
@@ -214,6 +215,7 @@ function M.scan_endpoints(dir)
   end
 
   M.endpoints = {}
+  M.feign_clients = {}
   M.grpc_endpoints = {}
   M.graphql_endpoints = {}
 
@@ -233,6 +235,12 @@ function M.scan_endpoints(dir)
     for _, ep in ipairs(jp.find_grpc_services(parsed, file)) do
       ep.mtime = mtime
       table.insert(grpc_impls, ep)
+    end
+    if jp.find_feign_clients then
+      local okf, clients = pcall(jp.find_feign_clients, parsed, file)
+      if okf and clients then
+        for _, c in ipairs(clients) do c.mtime = mtime; table.insert(M.feign_clients, c) end
+      end
     end
     for _, ep in ipairs(jp.find_graphql_operations(parsed, file)) do
       ep.mtime = mtime
@@ -272,6 +280,7 @@ function M.scan_endpoints(dir)
 
   if not utils.cache.data then utils.cache.data = {} end
   utils.cache.data[cache_key] = {
+    feign = M.feign_clients,
     rest = M.endpoints,
     grpc = M.grpc_endpoints,
     graphql = M.graphql_endpoints,

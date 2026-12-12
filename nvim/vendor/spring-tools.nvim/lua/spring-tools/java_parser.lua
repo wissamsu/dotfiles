@@ -596,7 +596,94 @@ function M.find_endpoints(parsed, file_path)
     ::continue::
   end
 
+  for _, ep in ipairs(M.find_functional_endpoints(parsed, file_path)) do
+    endpoints[#endpoints + 1] = ep
+  end
+
   return endpoints
+end
+
+-- Find WebFlux functional endpoints: RouterFunction beans built with
+-- RequestPredicates.GET("/x")... and RouterFunctions.route(...).
+-- Line-scan based (works for Java buffers; Kotlin delegates here via lines).
+function M.find_functional_endpoints(parsed, file_path)
+  if not parsed then return {} end
+  local lines = parsed.lines or parsed.clean_lines or {}
+  local endpoints = {}
+  local prefix = ""
+  local methods = { GET = "GET", POST = "POST", PUT = "PUT", DELETE = "DELETE",
+    PATCH = "PATCH", HEAD = "HEAD", OPTIONS = "OPTIONS" }
+  for i, line in ipairs(lines) do
+    local pfx = line:match("RouterFunctions%.path%(%s*\"([^\"]+)\"") 
+      or line:match("%.path%(%s*\"([^\"]+)\"")
+    if pfx and line:find("RouterFunctions", 1, true) then prefix = pfx end
+    if line:find("RouterFunctions%.nest", 1, true) then
+      local np = line:match("nest%(%s*RequestPredicates%.path%(%s*\"([^\"]+)\"") or line:match("path%(%s*\"([^\"]+)\"")
+      if np then prefix = np end
+    end
+    for meth, path in line:gmatch("RequestPredicates%.(%u+)%(%s*\"([^\"]+)\"") do
+      if methods[meth] then
+        local handler = line:match(",%s*[%w_%.]+::(%w+)") or line:match("andOther%(") 
+        local full = prefix .. path
+        if full:sub(1, 1) ~= "/" then full = "/" .. full end
+        endpoints[#endpoints + 1] = {
+          method = methods[meth], path = full, file = file_path, line = i,
+          method_name = handler, protocol = "rest", source = "functional",
+          details = { path_vars = {}, roles = {}, consumes = {}, produces = {} },
+        }
+      end
+    end
+    -- .route(RequestPredicates.GET("/x"), handler) already covered above;
+    -- RouterFunctions.route(…) with a predicate variable is best-effort skipped.
+    if line:find("RouterFunctions%.route%(", 1, true) and not line:find("RequestPredicates%.", 1, true) then
+      -- predicate is on the next lines; handled when that line is scanned.
+    end
+  end
+  return endpoints
+end
+
+-- Find @FeignClient interfaces and their methods (outbound HTTP clients).
+-- Returns list of client tables: { name, service, base_path, url, file, line,
+--   methods = { {method, path, name, line} } }
+function M.find_feign_clients(parsed, file_path)
+  if not parsed then return {} end
+  if parsed.language == "kotlin" then return kotlin_parser().find_feign_clients(parsed, file_path) end
+  local clients = {}
+  for _, t in ipairs(M.collect_types(parsed)) do
+    for _, ann in ipairs(t.annotations or {}) do
+      if ann.name == "FeignClient" then
+        local text = ann.text or ""
+        local service = text:match('name%s*=%s*"([^"]+)"') or text:match('value%s*=%s*"([^"]+)"')
+          or text:match('^@FeignClient%(%s*"([^"]+)"')
+        local base = text:match('path%s*=%s*"([^"]+)"') or ""
+        local url = text:match('url%s*=%s*"([^"]+)"')
+        local methods = {}
+        local feign_methods = {}
+        for _, m in ipairs(M.collect_methods(parsed)) do
+          if m.parent_name == t.name then feign_methods[#feign_methods + 1] = m end
+        end
+        for _, m in ipairs(feign_methods) do
+          for _, mann in ipairs(m.annotations or {}) do
+            local hm = M.http_methods[mann.name]
+            if hm or mann.name == "RequestMapping" then
+              local mp = M.extract_annotation_path(mann.node, parsed.bufnr)
+              methods[#methods + 1] = {
+                method = M.extract_annotation_method(mann.node, mann.name, parsed.bufnr),
+                path = base .. mp, name = m.name, line = m.line,
+              }
+            end
+          end
+        end
+        clients[#clients + 1] = {
+          name = t.name, service = service, base_path = base, url = url,
+          file = file_path, line = t.line, methods = methods,
+          kind = "interface_declaration",
+        }
+        break
+      end
+    end
+  end
+  return clients
 end
 
 -- Derive the gRPC service name from a generated base class

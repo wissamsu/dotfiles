@@ -2374,6 +2374,9 @@ return {
     name = "spring-tools.nvim",
     opts = {
       workspace_filter = true,
+      sidebar = {
+        width = 60,
+      },
     },
     config = function(_, opts)
       require("spring-tools").setup(opts)
@@ -2384,6 +2387,9 @@ return {
       { "<leader>sT", "<cmd>SpringTest<CR>",      desc = "Spring Tests" },
       { "<leader>sb", "<cmd>SpringBeans<CR>",     desc = "Spring Beans" },
       { "<leader>se", "<cmd>SpringEndpoints<CR>", desc = "Spring Endpoints" },
+      { "<leader>sa", "<cmd>SpringActuator<CR>",  desc = "Spring Actuator Live" },
+      { "<leader>sD", "<cmd>SpringDoctor<CR>",    desc = "Spring Doctor" },
+      { "<leader>sP", "<cmd>SpringData<CR>",      desc = "Spring Persistence" },
     },
   },
   {

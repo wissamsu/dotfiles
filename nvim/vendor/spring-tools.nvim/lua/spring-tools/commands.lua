@@ -211,6 +211,173 @@ function M.setup()
       pcall(function() require("coverage").summary() end)
     end
   end, { desc = "Load existing JaCoCo report into nvim-coverage" })
+
+  -- Live Actuator console ------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringActuator", function()
+    M.open_sidebar("actuator")
+  end, { desc = "Open live Actuator console (health/beans/conditions/env/loggers/metrics/caches/gateway)" })
+  vim.api.nvim_create_user_command("SpringActuatorRefresh", function()
+    require("spring-tools.ui.views.actuator").refresh_all()
+  end, { desc = "Refetch all live Actuator sections" })
+  vim.api.nvim_create_user_command("SpringActuatorProfile", function(opts)
+    if opts.args == "" then
+      local profiles = require("spring-tools.config").options.actuator.profiles or {}
+      local names = {}
+      for k in pairs(profiles) do names[#names + 1] = k end
+      table.sort(names)
+      if #names == 0 then utils.notify("No actuator.profiles configured (see :help spring-tools-config)", vim.log.levels.WARN); return end
+      utils.pick(names, { prompt_title = " Actuator base URL " }, function(choice)
+        if choice then
+          require("spring-tools.config").options.actuator.base_url = profiles[choice]
+          utils.notify("Actuator base URL set to profile '" .. choice .. "'")
+          require("spring-tools.ui.views.actuator").refresh_all()
+        end
+      end)
+    else
+      require("spring-tools.config").options.actuator.base_url = opts.args
+      utils.notify("Actuator base URL set to " .. opts.args)
+      require("spring-tools.ui.views.actuator").refresh_all()
+    end
+  end, { nargs = "?", desc = "Set Actuator base URL (or pick a configured profile)" })
+
+  -- Debugging ------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringDebug", function()
+    require("spring-tools.debug_launch").debug_main()
+  end, { desc = "Debug the Spring Boot main class (nvim-dap)" })
+  vim.api.nvim_create_user_command("SpringDebugTest", function()
+    require("spring-tools.debug_launch").debug_test("class")
+  end, { desc = "Debug current test class (nvim-dap)" })
+  vim.api.nvim_create_user_command("SpringDebugTestMethod", function()
+    require("spring-tools.debug_launch").debug_test("method")
+  end, { desc = "Debug test method at cursor (nvim-dap)" })
+  vim.api.nvim_create_user_command("SpringDebugAttach", function()
+    require("spring-tools.debug_launch").debug_attach()
+  end, { desc = "Attach debugger to a remote JVM (JDWP)" })
+  vim.api.nvim_create_user_command("SpringDebugFlags", function()
+    require("spring-tools.debug_launch").show_remote_flags()
+  end, { desc = "Copy JDWP agent flags for remote debugging" })
+
+  -- Diagnostics ----------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringDoctor", function()
+    require("spring-tools.doctor").run()
+  end, { desc = "Check Java/build/tools/LSP setup" })
+
+  -- Effective config -------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringConfigEffective", function(opts)
+    require("spring-tools.config_effective").open(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Show effective config for a profile (merged, origins, resolved)" })
+  vim.api.nvim_create_user_command("SpringConfigUsages", function(opts)
+    require("spring-tools.config_effective").pick_usages(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Find @Value usages (optionally filtered by key)" })
+
+  -- Dependencies -----------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringDependencies", function()
+    require("spring-tools.dependencies").open()
+  end, { desc = "Declared dependencies + duplicate coordinates" })
+  vim.api.nvim_create_user_command("SpringDependencyTree", function()
+    require("spring-tools.dependencies").run_kind("tree")
+  end, { desc = "Dependency tree (mvn dependency:tree / gradle dependencies)" })
+  vim.api.nvim_create_user_command("SpringOutdated", function()
+    require("spring-tools.dependencies").run_kind("outdated")
+  end, { desc = "Outdated dependencies (versions plugin / gradle dependencyUpdates)" })
+  vim.api.nvim_create_user_command("SpringUnusedDeps", function()
+    require("spring-tools.dependencies").run_kind("unused")
+  end, { desc = "Possibly unused dependencies (dependency:analyze)" })
+
+  -- Persistence ------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringEntities", function()
+    require("spring-tools.persistence").pick()
+  end, { desc = "Entities, repositories and migrations" })
+  vim.api.nvim_create_user_command("SpringData", function()
+    M.open_sidebar("data")
+  end, { desc = "Open persistence (data) view" })
+
+  -- OpenAPI (static) ---------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringOpenApiEndpoints", function()
+    require("spring-tools.openapi").pick()
+  end, { desc = "Browse OpenAPI spec endpoints (local file or live /v3/api-docs)" })
+  vim.api.nvim_create_user_command("SpringOpenApiDrift", function()
+    require("spring-tools.openapi").show_drift()
+  end, { desc = "Compare OpenAPI spec against scanned endpoints" })
+  vim.api.nvim_create_user_command("SpringOpenApiImport", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local spec_file = require("spring-tools.openapi").find_spec_file(root)
+    local function do_import(eps)
+      if eps then require("spring-tools.openapi").import_requests(eps, root) end
+    end
+    if spec_file then
+      local eps, err = require("spring-tools.openapi").parse_file(spec_file)
+      if err then utils.notify(err, vim.log.levels.WARN); return end
+      do_import(eps)
+    else
+      require("spring-tools.openapi").fetch_live(root, function(eps, err)
+        if err then utils.notify(err, vim.log.levels.WARN); return end
+        do_import(eps)
+      end)
+    end
+  end, { desc = "Import OpenAPI endpoints as saved requests" })
+
+  -- Bean graph -----------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringBeanGraph", function(opts)
+    local fmt, dest = opts.args:match("^(%S+)%s*(%S*)$")
+    require("spring-tools.beans").export_graph(fmt ~= "" and fmt or nil, dest ~= "" and dest or nil)
+  end, { nargs = "?", desc = "Export bean dependency graph (mermaid|plantuml|dot) [file]" })
+
+  -- Hidden behavior (aspects) ----------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringAspects", function()
+    require("spring-tools.aspects").pick()
+  end, { desc = "@Transactional/@Cacheable/@Async/@Retryable/security annotations map" })
+
+  -- Test tags / history ------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringTestTag", function(opts)
+    require("spring-tools.tests").run_by_tag(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Run tests with a JUnit tag (-Dgroups)" })
+  vim.api.nvim_create_user_command("SpringTestFlaky", function()
+    require("spring-tools.test_history").pick("flaky")
+  end, { desc = "Tests that have both passed and failed across runs" })
+  vim.api.nvim_create_user_command("SpringTestSlow", function()
+    require("spring-tools.test_history").pick("slow")
+  end, { desc = "Slowest tests by average duration" })
+
+  -- Requests history / protocols ------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringRequestHistory", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.requests").pick_history(root)
+  end, { desc = "Browse HTTP request history (status/time/size)" })
+  vim.api.nvim_create_user_command("SpringGraphqlInvoke", function(opts)
+    local query = opts.args ~= "" and opts.args or nil
+    if not query then
+      vim.ui.input({ prompt = "GraphQL query: ", default = "query { __typename }" }, function(q)
+        if q and q ~= "" then require("spring-tools.http_client").send_graphql({}, q) end
+      end)
+    else
+      require("spring-tools.http_client").send_graphql({}, query)
+    end
+  end, { nargs = "?", desc = "Invoke a GraphQL operation" })
+  vim.api.nvim_create_user_command("SpringGrpcInvoke", function(opts)
+    local rest = opts.args
+    local service, method = rest:match("^(%S+)/(%S+)$")
+    if not service then utils.notify("Usage: SpringGrpcInvoke <fully.qualified.Service>/<method>", vim.log.levels.WARN); return end
+    vim.ui.input({ prompt = "gRPC payload (JSON): ", default = "{}" }, function(payload)
+      if payload == nil then return end
+      require("spring-tools.http_client").send_grpc({ full_service = service, rpc = method, path = "/" .. service .. "/" .. method }, payload)
+    end)
+  end, { nargs = 1, desc = "Invoke a gRPC method via grpcurl: SpringGrpcInvoke pkg.Service/method" })
+  vim.api.nvim_create_user_command("SpringWebSocket", function(opts)
+    local url = opts.args ~= "" and opts.args or nil
+    vim.ui.input({ prompt = "Message: ", default = "hello" }, function(msg)
+      if msg == nil then return end
+      require("spring-tools.http_client").send_websocket(url, msg)
+    end)
+  end, { nargs = "?", desc = "Send a WebSocket message (websocat): SpringWebSocket [ws://host:port/path]" })
+
+  -- Scaffold v2 --------------------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringScaffoldFeature", function(opts)
+    require("spring-tools.scaffold").scaffold_feature(opts.args ~= "" and opts.args or nil)
+  end, { nargs = "?", desc = "Scaffold a vertical slice: entity+repository+service+controller+DTO+test" })
+  vim.api.nvim_create_user_command("SpringScaffoldTest", function()
+    require("spring-tools.scaffold").scaffold_test_for_current()
+  end, { desc = "Create a mirror test class for the current class" })
 end
 
 function M.open_sidebar(view)
