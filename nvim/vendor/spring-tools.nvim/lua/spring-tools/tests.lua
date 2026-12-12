@@ -407,6 +407,7 @@ function M.handle_test_results(output_lines, exit_code)
 
   M.results = results
   M.show_results(results)
+  vim.schedule(function() M.place_status_signs(proj and proj.root) end)
   if M._coverage_pending then
     local pending = M._coverage_pending
     M._coverage_pending = nil
@@ -692,5 +693,81 @@ end
 
 M._parse_surefire_xml = parse_surefire_xml
 M._parse_junit5 = parse_junit5_output
+
+
+-- Gutter status signs in test files (✓ passed / ✗ failed / ⊘ skipped)
+
+M._status_ns = M._status_ns or vim.api.nvim_create_namespace("spring_tools_test_status")
+
+local status_signs = {
+  passed = { text = "✓", hl = "DiagnosticOk" },
+  failed = { text = "✗", hl = "DiagnosticError" },
+  skipped = { text = "⊘", hl = "DiagnosticWarn" },
+}
+
+local function place_signs_for_test(buf, test)
+  local results = M.method_results and M.method_results[test.class]
+  if not results then return end
+  pcall(vim.api.nvim_buf_clear_namespace, buf, M._status_ns, 0, -1)
+  for _, method in ipairs(test.methods or {}) do
+    local status = results[method.name]
+    local sign = status and status_signs[status]
+    if sign and method.line and method.line >= 1 then
+      pcall(vim.api.nvim_buf_set_extmark, buf, M._status_ns, method.line - 1, 0, {
+        sign_text = sign.text,
+        sign_hl_group = sign.hl,
+        priority = 20,
+      })
+    end
+  end
+end
+
+local function ensure_status_autocmds()
+  if M._status_autocmds then return end
+  M._status_autocmds = true
+  local group = vim.api.nvim_create_augroup("SpringToolsTestStatus", { clear = true })
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter" }, {
+    group = group,
+    pattern = { "*.java", "*.kt" },
+    callback = function(args)
+      M._place_for_buffer(args.buf)
+    end,
+  })
+end
+
+function M._place_for_buffer(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
+  if not M.method_results or vim.tbl_isempty(M.method_results) then return end
+  local file = vim.api.nvim_buf_get_name(buf)
+  if file == "" then return end
+  local root = utils.find_project_root(vim.fn.fnamemodify(file, ":h"))
+  if not root then
+    local proj = project.get_active_project()
+    root = proj and proj.root
+  end
+  if not root then return end
+  for _, test in ipairs(M.find_test_methods(root)) do
+    if test.file == file then
+      place_signs_for_test(buf, test)
+      return
+    end
+  end
+end
+
+--- Place ✓/✗/⊘ gutter signs for all loaded test buffers of a project
+--- (and remember to do so for buffers opened later).
+function M.place_status_signs(root)
+  ensure_status_autocmds()
+  root = root or (project.get_active_project() or {}).root or utils.find_project_root(vim.fn.getcwd())
+  if not root then return end
+  for _, test in ipairs(M.find_test_methods(root)) do
+    local buf = vim.fn.bufnr(test.file)
+    if buf and buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+      place_signs_for_test(buf, test)
+    end
+  end
+end
+
+M._place_signs_for_test = place_signs_for_test
 
 return M

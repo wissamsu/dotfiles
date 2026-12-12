@@ -48,6 +48,7 @@ function M._mirror_results(adapter)
         end
       end
       tests_mod.results = { passed = passed, failed = failed, skipped = 0, tests = {}, duration = 0, stack_traces = {} }
+      pcall(function() tests_mod.place_status_signs() end)
       local sidebar = require("spring-tools.ui.sidebar")
       if sidebar.win and vim.api.nvim_win_is_valid(sidebar.win) then sidebar.refresh() end
     end)
