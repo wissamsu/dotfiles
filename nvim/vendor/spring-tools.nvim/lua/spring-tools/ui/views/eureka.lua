@@ -172,7 +172,7 @@ function M:render_item(item, selected)
     local icon = item.collapsed and "\u{25b8}" or "\u{25be}"
     if item.up ~= nil then
       return { { segments = {
-        seg("   " .. icon .. " " .. item.label .. "  ", "SpringToolsSectionHeader"),
+        seg("   " .. icon .. " " .. item.label .. "  ", "SpringToolsProjectHeader"),
         seg(tostring(item.up) .. "/" .. tostring(item.total) .. " UP", status_hl(item.up == item.total and "UP" or item.up == 0 and "DOWN" or "?")),
       } } }
     end

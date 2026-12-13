@@ -448,8 +448,10 @@ function M:render_item(item, selected)
   local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or "  "
   local name_padded = string.format("%-" .. tostring(M._name_pad or #proj.name) .. "s", proj.name)
   local proj_icon = proj.build_type == "docker" and icons.misc.docker or icons.misc.java
-  -- Expanded service stands out so its children are easy to attribute.
-  local name_hl = (item.section_key and not item.collapsed) and "SpringToolsAccent" or "SpringToolsDashboardProject"
+  -- Expanded service stands out from its child rows (project_actions /
+  -- docker_cmd use SpringToolsAccent, docker rows are dim) so they are
+  -- easy to attribute to it.
+  local name_hl = (item.section_key and not item.collapsed) and "SpringToolsProjectHeader" or "SpringToolsDashboardProject"
 
   if selected then
     local line = indent .. fold_icon .. active_mark .. dot .. " " .. proj_icon .. " " .. name_padded .. " " .. auto_restart .. status_tag .. (build_type and " " .. build_type or "")

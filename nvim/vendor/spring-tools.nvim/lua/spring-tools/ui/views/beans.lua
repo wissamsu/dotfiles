@@ -158,7 +158,7 @@ function M:render_item(item, selected)
   if item.type == "project_header" then
     local icon = item.collapsed and "\u{25b8}" or "\u{25be}"
     local pad = item._indent and string.rep("  ", item._indent) or ""
-    local hl = selected and "SpringToolsSelected" or "SpringToolsSectionHeader"
+    local hl = selected and "SpringToolsSelected" or "SpringToolsProjectHeader"
     return { { pad .. icon .. " " .. item.label, hl } }
   end
   if item.type == "header" then

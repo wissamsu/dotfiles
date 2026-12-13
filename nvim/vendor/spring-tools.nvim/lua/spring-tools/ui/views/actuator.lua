@@ -421,7 +421,7 @@ function M:render_item(item, selected)
 
   if item.type == "project_header" then
     local icon = item.collapsed and "\u{25b8}" or "\u{25be}"
-    local out = { seg("   " .. icon .. " " .. tostring(item.label), "SpringToolsSectionHeader") }
+    local out = { seg("   " .. icon .. " " .. tostring(item.label), "SpringToolsProjectHeader") }
     if item.status then out[#out + 1] = seg("  " .. tostring(item.status), status_hl(item.status)) end
     if item.base then out[#out + 1] = seg("  " .. tostring(item.base), "SpringToolsDim") end
     return { { segments = out } }

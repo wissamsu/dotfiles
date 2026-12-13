@@ -10,6 +10,7 @@ M.colors = {
   border = "SpringToolsBorder",
   key = "SpringToolsKey",
   value = "SpringToolsValue",
+  project_header = "SpringToolsProjectHeader",
 }
 
 function M.setup_highlights()
@@ -75,6 +76,9 @@ function M.setup_highlights()
     SpringToolsConfigSection = { fg = special_fg, bold = true, bg = bg },
     SpringToolsConfigFile = { fg = title_fg, bold = true, bg = bg },
     SpringToolsParentHeader = { fg = title_fg, bold = true, bg = bg },
+    -- Microservice/project name: orange bold, distinct from the section
+    -- headers (title blue) and leaf rows (fg/dim/accent) shown under it.
+    SpringToolsProjectHeader = { fg = rainbow[2], bold = true, bg = bg },
     SpringToolsConfigKey = { fg = special_fg, bg = bg },
     SpringToolsConfigValue = { fg = fg, bg = bg },
     SpringToolsDashboardProject = { fg = fg, bold = true, bg = bg },
