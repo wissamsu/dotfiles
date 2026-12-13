@@ -344,6 +344,7 @@ local function build_multi_items(projs)
       local data = M._project_data[proj.root]
       if data then
       local psk = "proj:" .. proj.root
+      if sections.collapsed[psk] == nil then sections.collapsed[psk] = false end
       local proj_collapsed = sections:is_collapsed(psk)
       M.items[#M.items + 1] = { type = "project_header", label = data.name, project_root = proj.root, section_key = psk, collapsed = proj_collapsed, _indent = indent }
       if not proj_collapsed then

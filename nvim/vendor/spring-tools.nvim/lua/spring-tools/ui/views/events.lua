@@ -105,6 +105,7 @@ function M:load_items()
       local data = M._project_data[proj.root]
       if data then
         local psk = "proj:" .. proj.root
+        if sections.collapsed[psk] == nil then sections.collapsed[psk] = false end
         local collapsed = sections:is_collapsed(psk)
         M.items[#M.items + 1] = {
           type = "project_header",

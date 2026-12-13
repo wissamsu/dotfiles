@@ -278,6 +278,11 @@ function M.render()
   local selected_row = nil
   M.item_rows = {}
   for idx, item in ipairs(M.items) do
+    -- Optional thin rule separator before this item (render-only; not a
+    -- selectable item, so j/k movement is unaffected).
+    if item._blank_before and idx > 1 then
+      table.insert(lines, { text = " " .. string.rep("─", sep_len), hl = "SpringToolsDim" })
+    end
     local is_sel = idx == M.selected
     local start_row = #lines + 1
     if is_sel then selected_row = start_row end

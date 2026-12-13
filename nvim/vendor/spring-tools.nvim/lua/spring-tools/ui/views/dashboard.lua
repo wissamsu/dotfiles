@@ -227,12 +227,16 @@ function M:load_items(opts)
     }
   end
 
+  local first_leaf = true
   local function add_project_items(proj_list, indent)
     indent = indent or 0
     for _, proj in ipairs(proj_list) do
       local has_children = proj.children and #proj.children > 0
       if has_children then
         local sk = "parent:" .. proj.root
+        -- Auto-expand workspace parents on first sight (once; user can
+        -- still collapse with Enter and it stays collapsed afterwards).
+        if sections.collapsed[sk] == nil then sections.collapsed[sk] = false end
         local is_collapsed = sections:is_collapsed(sk)
         local child_running = 0
         for _, child in ipairs(proj.children or {}) do
@@ -246,12 +250,14 @@ function M:load_items(opts)
           -- Parent/workspace compose files (any naming: docker-compose.*,
           -- compose.yaml, compose2.yaml, …), shown for virtual and real
           -- aggregator parents alike.
-          for _, p in ipairs(docker_files.compose_files(proj.root)) do
+          for idx, p in ipairs(docker_files.compose_files(proj.root)) do
             local csk = "compose:" .. p
             local c_collapsed = sections:is_collapsed(csk)
             M.items[#M.items + 1] = {
               type = "docker", label = vim.fn.fnamemodify(p, ":t"),
               compose_file = p, project_root = proj.root,
+              -- One separator for the whole root compose group, not per file.
+              _blank_before = idx == 1 or nil,
               section_key = csk, collapsed = c_collapsed, indent = indent + 1,
               is_running = docker_files.running(p),
             }
@@ -266,6 +272,8 @@ function M:load_items(opts)
       else
         local item = build_project_item(proj)
         item.indent = indent
+        if not first_leaf then item._blank_before = true end
+        first_leaf = false
         -- Docker rows for this service (every compose file + Dockerfile)
         -- are shown only when the service row is expanded (Enter / O).
         -- Services without Docker files keep the plain row (Enter = menu).
@@ -326,7 +334,7 @@ function M:load_items(opts)
 
   -- Run-all at the bottom: starts every leaf service in dependency
   -- order, waiting for each to respond (see :SpringStartAll).
-  M.items[#M.items + 1] = { type = "start_all", label = "Run all microservices" }
+  M.items[#M.items + 1] = { type = "start_all", label = "Run all microservices", _blank_before = true }
 
   if not M._poll_timer then M._start_poll() end
 end

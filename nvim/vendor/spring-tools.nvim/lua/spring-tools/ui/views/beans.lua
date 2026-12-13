@@ -119,6 +119,7 @@ function M:load_items()
           data = M._project_data[proj.root]
         end
         local sk = "proj:" .. proj.root
+        if sections.collapsed[sk] == nil then sections.collapsed[sk] = false end
         local is_collapsed = sections:is_collapsed(sk)
         M.items[#M.items + 1] = { type = "project_header", label = data.name, project_root = proj.root, section_key = sk, collapsed = is_collapsed, _indent = indent }
         if not is_collapsed then
