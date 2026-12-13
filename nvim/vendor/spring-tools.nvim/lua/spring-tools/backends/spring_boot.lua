@@ -130,11 +130,12 @@ function SpringBootBackend:_docker_running(service_name)
   if cache[service_name] and now - cache[service_name].time < 30 then
     return cache[service_name].result
   end
-  local handle = io.popen("docker ps --filter name=" .. service_name .. " --format '{{.Names}}' 2>/dev/null")
-  if not handle then return false end
-  local output = handle:read("*a"):gsub("%s+", " ")
-  handle:close()
-  local running = output:find(service_name, 1, true) ~= nil
+  -- One shared cached `docker ps` for all projects instead of a
+  -- subprocess per project per load.
+  local running = false
+  for _, name in ipairs(require("spring-tools.docker_files")._ps_names()) do
+    if name:find(service_name, 1, true) then running = true; break end
+  end
   cache[service_name] = { time = now, result = running }
   return running
 end

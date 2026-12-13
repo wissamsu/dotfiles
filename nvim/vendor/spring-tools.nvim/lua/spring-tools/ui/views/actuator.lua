@@ -290,9 +290,17 @@ local function build_project_items(slot, proj_root, level, suffix)
   do
     local ok, beans_mod = pcall(require, "spring-tools.beans")
     if ok and d.beans then
-      pcall(beans_mod.build_index, proj_root)
-      local static_names = {}
-      for _, b in ipairs(beans_mod.beans or {}) do if b.type ~= "beans" then static_names[b.name] = true end end
+      -- Static scan reads every Java file; cache names 30s per root so
+      -- section expands/poll re-renders don't repeat it every load.
+      local cache = M._diff_cache
+      if not cache or cache.root ~= proj_root or os.time() - cache.time > 30 then
+        pcall(beans_mod.build_index, proj_root)
+        local names = {}
+        for _, b in ipairs(beans_mod.beans or {}) do if b.type ~= "beans" then names[b.name] = true end end
+        cache = { root = proj_root, time = os.time(), names = names }
+        M._diff_cache = cache
+      end
+      local static_names = cache.names
       local only_live, only_static = {}, {}
       for n in pairs(live_names) do if not static_names[n] then only_live[#only_live + 1] = n end end
       for n in pairs(static_names) do if not live_names[n] then only_static[#only_static + 1] = n end end

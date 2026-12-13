@@ -36,6 +36,8 @@ local function poll_seconds()
   return 1
 end
 
+local refresh_light, identity_pred -- assigned below (after reselect_where)
+
 --- Auto-refresh while visible: dashboard.poll_seconds (default 1, 0 = off).
 --- Lightweight: rebuilds items from already-detected projects (no
 --- re-detect) and re-renders, preserving the cursor row. Stopped via
@@ -57,9 +59,8 @@ function M._start_poll()
   timer:start(math.floor(secs * 1000), math.floor(secs * 1000), function()
     vim.schedule(function()
       if sidebar.win and vim.api.nvim_win_is_valid(sidebar.win) and sidebar.view == "dashboard" then
-        M:load_items({ skip_detect = true })
-        sidebar.selected = math.max(1, math.min(sidebar.selected or 1, #M.items))
-        if sidebar.render then sidebar.render() end
+        local cur = sidebar.items and sidebar.items[sidebar.selected]
+        refresh_light(identity_pred(cur))
       end
     end)
   end)
@@ -80,6 +81,34 @@ local function reselect_where(pred)
     end
   end
   if sidebar.render then pcall(sidebar.render) end
+end
+
+local function item_root(it)
+  return it and (it.project_root or (it.project and it.project.root))
+end
+
+identity_pred = function(it)
+  if not it then return function() return false end end
+  local t, root, file, key, label = it.type, item_root(it), it.compose_file, it.section_key, it.label
+  return function(x)
+    return x.type == t and item_root(x) == root and x.compose_file == file
+      and x.section_key == key and (root ~= nil or file ~= nil or key ~= nil or x.label == label)
+  end
+end
+
+--- Lightweight reload for toggles/poll: rebuild items from already-
+--- detected projects (skip_detect avoids re-scanning every Java file),
+--- sync sidebar.items, restore cursor by identity, render. This is the
+--- fast path for Enter-expand; full detect runs on manual refresh/open.
+refresh_light = function(pred)
+  M:load_items({ skip_detect = true })
+  sidebar.items = M.items
+  sidebar.selected = math.max(1, math.min(sidebar.selected or 1, #M.items))
+  if pred then
+    reselect_where(pred)
+  elseif sidebar.render then
+    sidebar.render()
+  end
 end
 
 --- Run a docker compose command for a file, streaming to the output panel.
@@ -235,10 +264,11 @@ function M:load_items(opts)
             end
           end
           if df then
+            -- No image_built check here: `docker images` costs ~300ms cold
+            -- and made expanding a service feel laggy.
             M.items[#M.items + 1] = {
               type = "dockerfile", label = "Dockerfile", dockerfile = df,
               project_root = proj.root, indent = indent + 1,
-              is_built = docker_files.image_built(docker_files.tag(proj.root)),
             }
           end
         end
@@ -296,7 +326,7 @@ function M:render_item(item, selected)
     local dot_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
     local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or ""
     local label = item.label or "docker-compose"
-    local status_tag = is_dockerfile and (is_running and "built" or "no image")
+    local status_tag = is_dockerfile and (item.is_built == nil and "dockerfile" or (is_running and "built" or "no image"))
       or (is_running and "running" or "stopped")
     local status_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
     if selected then
@@ -382,8 +412,7 @@ function M:on_activate(idx)
   if item.type == "parent_header" then
     local proot = item.project and item.project.root
     sections:toggle(item.section_key)
-    sidebar.refresh()
-    reselect_where(function(it) return it.type == "parent_header" and it.project and it.project.root == proot end)
+    refresh_light(function(it) return it.type == "parent_header" and it.project and it.project.root == proot end)
     return
   end
   -- Expandable service row (has Docker files): Enter toggles its
@@ -391,8 +420,7 @@ function M:on_activate(idx)
   if item.type == "project" and item.section_key then
     local proot = item.project and item.project.root
     sections:toggle(item.section_key)
-    sidebar.refresh()
-    reselect_where(function(it) return it.type == "project" and it.project and it.project.root == proot end)
+    refresh_light(function(it) return it.type == "project" and it.project and it.project.root == proot end)
     return
   end
   if item.type == "dockerfile" then
@@ -463,8 +491,7 @@ function M:on_activate(idx)
     end
     local cf = item.compose_file
     sections:toggle(item.section_key)
-    sidebar.refresh()
-    reselect_where(function(it) return it.type == "docker" and it.compose_file == cf end)
+    refresh_light(function(it) return it.type == "docker" and it.compose_file == cf end)
     return
   end
   if item.type == "docker" then

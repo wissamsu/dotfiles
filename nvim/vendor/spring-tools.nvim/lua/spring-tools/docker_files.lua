@@ -94,28 +94,47 @@ function M.invalidate()
   cache = {}
 end
 
---- True when any container of this compose project is running.
---- Cached 2s (dashboard polls every 1s); callers invalidate after
---- up/down/build jobs. False for missing files or when Docker is down.
-function M.running(compose_file)
-  if not compose_file or vim.fn.filereadable(compose_file) ~= 1 then return false end
-  return cached("run:" .. compose_file, 2, function()
-    local out = vim.fn.systemlist({ "docker", "compose", "-f", compose_file, "ps", "-q" })
-    if vim.v.shell_error ~= 0 then return false end
-    for _, l in ipairs(out) do
-      if l:gsub("%s+", "") ~= "" then return true end
-    end
-    return false
+--- All running container names in ONE `docker ps` call (cached 2s),
+--- instead of a subprocess per compose file on every dashboard load.
+local function ps_names()
+  return cached("__ps_names", 2, function()
+    local out = vim.fn.systemlist({ "docker", "ps", "--format", "{{.Names}}" })
+    if vim.v.shell_error ~= 0 then return {} end
+    return out
   end)
 end
 
---- True when the image for tag exists locally. Cached 10s.
+M._ps_names = ps_names
+
+--- True when any container of this compose project is running. The
+--- compose project name is the compose file's directory basename;
+--- containers are named `<project>-<service>-<n>`. False for missing
+--- files or when Docker itself is unavailable.
+function M.running(compose_file)
+  if not compose_file or vim.fn.filereadable(compose_file) ~= 1 then return false end
+  local proj = vim.fn.fnamemodify(vim.fn.fnamemodify(compose_file, ":h"), ":t"):lower()
+  if proj == "" then return false end
+  for _, name in ipairs(ps_names()) do
+    if name:sub(1, #proj + 1) == proj .. "-" then return true end
+  end
+  return false
+end
+
+--- True when an image for tag exists locally (exact or repo-suffixed
+--- like `samaritan-<tag>:latest`). One cached `docker images` call.
 function M.image_built(tag)
   if not tag or tag == "" then return false end
-  return cached("img:" .. tag, 10, function()
-    vim.fn.system({ "docker", "image", "inspect", tag })
-    return vim.v.shell_error == 0
+  local images = cached("__images", 10, function()
+    local out = vim.fn.systemlist({ "docker", "images", "--format", "{{.Repository}}:{{.Tag}}" })
+    if vim.v.shell_error ~= 0 then return {} end
+    return out
   end)
+  local want = tag:find(":", 1, true) and tag or (tag .. ":latest")
+  for _, e in ipairs(images) do
+    local repo = e:match("^(.*):[^:/]+$") or e
+    if e == want or repo == tag or repo:sub(-(#tag + 1)) == "/" .. tag then return true end
+  end
+  return false
 end
 
 M._read_file = read_file
