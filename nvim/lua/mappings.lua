@@ -47,6 +47,9 @@ end, { desc = "Copy entire file with line count" })
 
 map("n", "<leader>tn", ":tabnext<CR>", { silent = true, desc = "Next Tab" })
 map("n", "<leader>tc", ":tabclose<CR>", { silent = true, desc = "Close Tab" })
+map("n", "<leader>tg", function()
+  require("config.homemade.java_test_generate").generate()
+end, { desc = "Generate Java test for current class" })
 
 function _G.add_notebook_cell()
   local row = vim.api.nvim_win_get_cursor(0)[1]
