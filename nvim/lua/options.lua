@@ -476,6 +476,24 @@ local function fold_imports(buf)
   end
 end
 
+-- Java foldexpr: import lines are level 1 based on the text itself (immune
+-- to stale treesitter caches after undo/redo); everything else delegates.
+function _G.java_import_fold(lnum)
+  local line = vim.fn.getline(lnum)
+  if line:match('^import%s') then return 1 end
+  if lnum > 1 and vim.fn.getline(lnum - 1):match('^import%s') then
+    if line:match('^%s*$') then
+      for n = lnum + 1, math.min(lnum + 3, vim.api.nvim_buf_line_count(0)) do
+        local nxt = vim.fn.getline(n)
+        if nxt:match('^import%s') then return 1 end
+        if nxt:match('%S') then break end
+      end
+    end
+    return 0
+  end
+  return vim.treesitter.foldexpr(lnum)
+end
+
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "*",
   callback = function(args)
@@ -512,7 +530,7 @@ vim.api.nvim_create_autocmd("FileType", {
             if not vim.t[tab].diffview_view_initialized then
               if ok then
                 vim.wo[win].foldmethod = "expr"
-                vim.wo[win].foldexpr = "v:lua.vim.treesitter.foldexpr()"
+                vim.wo[win].foldexpr = "v:lua.java_import_fold(v:lnum)"
                 vim.wo[win].foldenable = true
                 vim.wo[win].foldlevel = 99
               else
@@ -552,29 +570,99 @@ vim.api.nvim_create_autocmd('FileType', {
 
 local import_filetypes = { kotlin = true, java = true }
 
-local function close_imports(buf)
-  if vim.api.nvim_get_current_buf() ~= buf then return end
-
-  local first, last
+local function find_import_block(buf)
+  local first, last, lines
   for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
     if l:match('^import%s') then
       first = first or i
       last = i
+      lines = lines or {}
+      lines[#lines + 1] = i
+    elseif first and l:match('%S') and not l:match('^%s*//') then
+      break
     end
   end
+  return first, last, lines
+end
+
+local function close_imports(buf, force)
+  if vim.api.nvim_get_current_buf() ~= buf then return end
+
+  local first, last, lines = find_import_block(buf)
   if not first or first == last then return end
 
-  local row = vim.api.nvim_win_get_cursor(0)[1]
-  if row >= first and row <= last then return end
+  if not force then
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    if row >= first and row <= last then return end
+  end
 
-  if vim.fn.foldclosed(first) == -1 then
-    vim.cmd(('silent! %dfoldclose'):format(first))
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    vim.api.nvim_win_call(win, function()
+      -- foldclose from insert mode can shift the insert cursor left by one
+      -- (normal-mode round-trip); remember it and restore below.
+      local was_insert = vim.api.nvim_get_mode().mode:sub(1, 1) == 'i'
+      local saved_cursor = vim.api.nvim_win_get_cursor(win)
+      if vim.wo.foldmethod == 'manual' then
+        if vim.fn.foldclosed(first) == -1 then
+          vim.cmd(('%d,%dfold'):format(first, last))
+        end
+        vim.cmd(('silent! %dfoldclose'):format(first))
+      else
+        -- Recompute folds first: after undo/redo the cached fold levels can
+        -- be stale for trailing imports, leaving nothing to close. zX
+        -- recomputes while keeping unrelated closed folds closed.
+        pcall(vim.cmd, 'silent! normal! zX')
+        -- expr folding: closing every import line covers both the Java
+        -- single-block fold and Kotlin's per-line folds (extra calls inside
+        -- an already-closed fold are no-ops)
+        for _, lnum in ipairs(lines) do
+          pcall(vim.cmd, ('silent! %dfoldclose'):format(lnum))
+        end
+      end
+      if was_insert then
+        local now = vim.api.nvim_win_get_cursor(win)
+        if now[1] == saved_cursor[1] and now[2] ~= saved_cursor[2]
+            and vim.fn.foldclosed(saved_cursor[1]) == -1 then
+          vim.api.nvim_win_set_cursor(win, saved_cursor)
+        end
+      end
+    end)
   end
 end
 
 local import_counts, import_pending = {}, {}
 
-local function check_imports(buf, leaving_insert)
+-- Undo/redo can reopen the import fold (even when the import count is
+-- unchanged) as folds are recomputed. Re-fold whenever any import line is
+-- found unfolded.
+local function ensure_imports_folded(buf)
+  if not import_filetypes[vim.bo[buf].filetype] then return end
+  if vim.api.nvim_get_current_buf() ~= buf then return end
+  local first, last = find_import_block(buf)
+  if not first or first == last then return end
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local open = false
+    vim.api.nvim_win_call(win, function()
+      for i = first, last do
+        if vim.fn.foldclosed(i) == -1 then open = true; break end
+      end
+    end)
+    if open then
+      close_imports(buf, true)
+      return
+    end
+  end
+end
+
+local function refold_retries(buf)
+  for _, ms in ipairs({ 50, 250, 600, 1200, 2000 }) do
+    vim.defer_fn(function()
+      if vim.api.nvim_buf_is_valid(buf) then ensure_imports_folded(buf) end
+    end, ms)
+  end
+end
+
+local function check_imports(buf, leaving_insert, force)
   if not import_filetypes[vim.bo[buf].filetype] then return end
 
   local n = 0
@@ -585,18 +673,32 @@ local function check_imports(buf, leaving_insert)
   if import_counts[buf] ~= n then
     import_counts[buf] = n
     import_pending[buf] = true
-    vim.schedule(function() close_imports(buf) end)
+    if force then
+      vim.defer_fn(function()
+        if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+      end, 50)
+      vim.defer_fn(function()
+        if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+      end, 250)
+    else
+      vim.schedule(function() close_imports(buf, force) end)
+    end
   end
 
   if leaving_insert and import_pending[buf] then
     import_pending[buf] = nil
-    vim.schedule(function() close_imports(buf) end)
+    vim.schedule(function() close_imports(buf, force) end)
   end
+
+  if force then refold_retries(buf) end
 end
 
 vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave' }, {
   callback = function(a)
-    check_imports(a.buf, a.event == 'InsertLeave')
+    -- TextChanged in normal mode is undo/redo or an LSP edit: those can leave
+    -- the import fold open with the cursor sitting in the imports, so force
+    -- the re-fold. InsertLeave keeps the cursor guard.
+    check_imports(a.buf, a.event == 'InsertLeave', a.event == 'TextChanged')
   end,
 })
 
@@ -610,9 +712,91 @@ vim.api.nvim_create_autocmd('User', {
   end,
 })
 
+-- Accepting a completion fires BlinkCmpAccept after jdtls has applied its
+-- import edit, so fold immediately (even with the cursor in the imports).
+-- TextChangedI catches imports added any other way while in insert mode;
+-- it is debounced and still respects the cursor-in-imports guard.
+local import_generations = {}
+
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'BlinkCmpAccept',
+  callback = function()
+    local buf = vim.api.nvim_get_current_buf()
+    if not import_filetypes[vim.bo[buf].filetype] then return end
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(buf) then return end
+      close_imports(buf, true)
+      local _, _, lines = find_import_block(buf)
+      import_counts[buf] = lines and #lines or 0
+      import_pending[buf] = nil
+    end)
+  end,
+})
+
+vim.api.nvim_create_autocmd('TextChangedI', {
+  callback = function(a)
+    if not import_filetypes[vim.bo[a.buf].filetype] then return end
+    local buf = a.buf
+    local generation = (import_generations[buf] or 0) + 1
+    import_generations[buf] = generation
+    vim.defer_fn(function()
+      if import_generations[buf] ~= generation then return end
+      if vim.api.nvim_buf_is_valid(buf) then
+        check_imports(buf, false)
+      end
+    end, 150)
+  end,
+})
+
+-- TextChanged does not reliably fire for undo/redo and API-driven edits, so
+-- also watch buffer line changes directly. When the change lands outside
+-- insert mode (undo/redo/LSP edit) the re-fold is forced; in insert mode the
+-- cursor-in-imports guard still applies. Buffer-local u/<C-r> mappings give
+-- a deterministic post-undo/redo refold as well.
+local import_attached = {}
+local on_import_lines = vim.schedule_wrap(function(buf)
+  local generation = (import_generations[buf] or 0) + 1
+  import_generations[buf] = generation
+  vim.defer_fn(function()
+    if import_generations[buf] ~= generation then return end
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    local mode = vim.api.nvim_get_mode().mode
+    check_imports(buf, false, mode:sub(1, 1) ~= 'i')
+  end, 50)
+end)
+
+local function attach_import_watch(buf)
+  if import_attached[buf] or not import_filetypes[vim.bo[buf].filetype] then return end
+  import_attached[buf] = true
+  vim.api.nvim_buf_attach(buf, false, {
+    on_lines = function(_, b) on_import_lines(b) end,
+    on_detach = function(_, b) import_attached[b] = nil end,
+  })
+  local function refold_soon()
+    vim.defer_fn(function()
+      if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+    end, 30)
+    refold_retries(buf)
+  end
+  vim.keymap.set({ 'n', 'x' }, 'u', function()
+    refold_soon()
+    return (vim.v.count > 0 and vim.v.count or 1) .. 'u'
+  end, { buffer = buf, expr = true, silent = true, desc = 'Undo (refold imports)' })
+  vim.keymap.set({ 'n', 'x' }, '<C-r>', function()
+    refold_soon()
+    return (vim.v.count > 0 and vim.v.count or 1) .. vim.api.nvim_replace_termcodes('<C-r>', true, false, true)
+  end, { buffer = buf, expr = true, silent = true, desc = 'Redo (refold imports)' })
+end
+
+vim.api.nvim_create_autocmd({ 'FileType', 'BufEnter' }, {
+  callback = function(a) attach_import_watch(a.buf) end,
+})
+
 vim.api.nvim_create_autocmd('BufWipeout', {
   callback = function(a)
     import_counts[a.buf], import_pending[a.buf] = nil, nil
+    import_generations[a.buf] = nil
+    import_attached[a.buf] = nil
   end,
 })
 --tabline
