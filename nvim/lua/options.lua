@@ -552,48 +552,23 @@ vim.api.nvim_create_autocmd('FileType', {
 
 local import_filetypes = { kotlin = true, java = true }
 
-local function find_import_block(buf)
-  local first, last, lines
+local function close_imports(buf)
+  if vim.api.nvim_get_current_buf() ~= buf then return end
+
+  local first, last
   for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
     if l:match('^import%s') then
       first = first or i
       last = i
-      lines = lines or {}
-      lines[#lines + 1] = i
-    elseif first and l:match('%S') and not l:match('^%s*//') then
-      break
     end
   end
-  return first, last, lines
-end
-
-local function close_imports(buf, force)
-  if vim.api.nvim_get_current_buf() ~= buf then return end
-
-  local first, last, lines = find_import_block(buf)
   if not first or first == last then return end
 
-  if not force then
-    local row = vim.api.nvim_win_get_cursor(0)[1]
-    if row >= first and row <= last then return end
-  end
+  local row = vim.api.nvim_win_get_cursor(0)[1]
+  if row >= first and row <= last then return end
 
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    vim.api.nvim_win_call(win, function()
-      if vim.wo.foldmethod == 'manual' then
-        if vim.fn.foldclosed(first) == -1 then
-          vim.cmd(('%d,%dfold'):format(first, last))
-        end
-        vim.cmd(('silent! %dfoldclose'):format(first))
-      else
-        -- expr folding: Java treesitter may fold the whole block from the first
-        -- import line, Kotlin folds per import line; closing every import line
-        -- covers both (extra calls inside an already-closed fold are no-ops)
-        for _, lnum in ipairs(lines) do
-          pcall(vim.cmd, ('silent! %dfoldclose'):format(lnum))
-        end
-      end
-    end)
+  if vim.fn.foldclosed(first) == -1 then
+    vim.cmd(('silent! %dfoldclose'):format(first))
   end
 end
 
@@ -635,46 +610,9 @@ vim.api.nvim_create_autocmd('User', {
   end,
 })
 
--- Accepting a completion fires BlinkCmpAccept after jdtls has applied its
--- import edit, so fold immediately (even with the cursor in the imports).
--- TextChangedI catches imports added any other way while in insert mode;
--- it is debounced and still respects the cursor-in-imports guard.
-local import_generations = {}
-
-vim.api.nvim_create_autocmd('User', {
-  pattern = 'BlinkCmpAccept',
-  callback = function()
-    local buf = vim.api.nvim_get_current_buf()
-    if not import_filetypes[vim.bo[buf].filetype] then return end
-    vim.schedule(function()
-      if not vim.api.nvim_buf_is_valid(buf) then return end
-      close_imports(buf, true)
-      local _, _, lines = find_import_block(buf)
-      import_counts[buf] = lines and #lines or 0
-      import_pending[buf] = nil
-    end)
-  end,
-})
-
-vim.api.nvim_create_autocmd('TextChangedI', {
-  callback = function(a)
-    if not import_filetypes[vim.bo[a.buf].filetype] then return end
-    local buf = a.buf
-    local generation = (import_generations[buf] or 0) + 1
-    import_generations[buf] = generation
-    vim.defer_fn(function()
-      if import_generations[buf] ~= generation then return end
-      if vim.api.nvim_buf_is_valid(buf) then
-        check_imports(buf, false)
-      end
-    end, 150)
-  end,
-})
-
 vim.api.nvim_create_autocmd('BufWipeout', {
   callback = function(a)
     import_counts[a.buf], import_pending[a.buf] = nil, nil
-    import_generations[a.buf] = nil
   end,
 })
 --tabline

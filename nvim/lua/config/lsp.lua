@@ -1310,7 +1310,6 @@ end
 
 local clangd_args = {
   resolve_command('clangd'),
-  '--background-index',
   '--enable-config',
   '--log=error',
   '--header-insertion=iwyu',
