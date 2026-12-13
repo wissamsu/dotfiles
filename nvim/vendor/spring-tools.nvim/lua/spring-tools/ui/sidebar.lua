@@ -88,18 +88,32 @@ function M.render_tabs()
   end
   if #tabs == 0 then return { lines = {} } end
 
-  local colw = math.max(4, math.floor((width - 1) / #tabs))
-  local function cell(text, hl)
-    text = text:sub(1, colw)
-    local left = math.floor((colw - #text) / 2)
-    local right = colw - #text - left
+  -- Size each cell as one leading space + its widest text, so every tab
+  -- name is separated from the previous one (labels that filled their
+  -- old fixed-width cell ran together, e.g. "BeansTests"). Fall back to
+  -- uniform truncated cells when that would exceed the sidebar width.
+  local cell_widths, needed = {}, 0
+  for i, tab in ipairs(tabs) do
+    cell_widths[i] = math.max(#tab.num, #tab.label) + 1
+    needed = needed + cell_widths[i]
+  end
+  if needed > width then
+    local colw = math.max(4, math.floor((width - 1) / #tabs))
+    for i = 1, #tabs do cell_widths[i] = colw end
+  end
+
+  local function cell(text, hl, colw)
+    text = text:sub(1, colw - 1) -- reserve the leading space
+    local left = math.max(1, math.floor((colw - #text) / 2))
+    local right = math.max(0, colw - #text - left)
     return { string.rep(" ", left) .. text .. string.rep(" ", right), hl }
   end
 
   local num_segments, label_segments = {}, {}
-  for _, tab in ipairs(tabs) do
-    num_segments[#num_segments + 1] = cell(tab.num, tab.active and "SpringToolsSelected" or "SpringToolsDim")
-    label_segments[#label_segments + 1] = cell(tab.label, tab.active and "SpringToolsAccent" or "SpringToolsDim")
+  for i, tab in ipairs(tabs) do
+    local colw = cell_widths[i]
+    num_segments[#num_segments + 1] = cell(tab.num, tab.active and "SpringToolsSelected" or "SpringToolsDim", colw)
+    label_segments[#label_segments + 1] = cell(tab.label, tab.active and "SpringToolsAccent" or "SpringToolsDim", colw)
   end
 
   return { lines = { { segments = num_segments }, { segments = label_segments } } }
