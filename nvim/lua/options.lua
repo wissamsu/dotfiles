@@ -414,709 +414,717 @@ vim.opt.listchars = {
   tab = "│ ",
 }
 
--- treesitter
-local max_treesitter_lines = 10000
-
-local skip_filetypes = { [""] = true, text = true, conf = true, log = true }
-
-local attempted = {}
-
-local function parser_installed(lang)
-  return #vim.api.nvim_get_runtime_file("parser/" .. lang .. ".*", false) > 0
-end
-
-local function ensure_parser(buf, cb)
-  local ft = vim.bo[buf].filetype
-  local lang = vim.treesitter.language.get_lang(ft)
-  if lang and parser_installed(lang) then return cb(true) end
-  if attempted[ft] then return cb(false) end
-  attempted[ft] = true
-
-  local loaded, ts = pcall(function()
-    require("lazy").load({ plugins = { "nvim-treesitter" } })
-    return require("nvim-treesitter")
-  end)
-  if not loaded then return cb(false) end
-
-  lang = vim.treesitter.language.get_lang(ft)
-  if not lang then return cb(false) end
-  if parser_installed(lang) then return cb(true) end
-
-  local okc, available = pcall(ts.get_available)
-  if not okc or not vim.list_contains(available, lang) then return cb(false) end
-
-  vim.notify("Installing treesitter parser: " .. lang)
-  ts.install({ lang }):await(function()
-    vim.schedule(function() cb(parser_installed(lang)) end)
-  end)
-end
-
-local function fold_imports(buf)
-  if not vim.api.nvim_buf_is_valid(buf) then return end
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, 200, false)
-  local first, last
-  for i, l in ipairs(lines) do
-    if l:match('^import%s') then
-      first = first or i
-      last = i
-    elseif first and l:match('%S') and not l:match('^%s*//') then
-      break
-    end
+local deferred_loaded = false
+local function load_deferred()
+  if deferred_loaded then
+    return
   end
-  if not first or last == first then return end
+  deferred_loaded = true
 
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    vim.api.nvim_win_call(win, function()
-      if vim.wo.foldmethod == 'manual' then
-        vim.cmd(('%d,%dfold'):format(first, last))
-      else
-        pcall(vim.cmd, ('%d,%dfoldclose'):format(first, last))
-      end
+  -- treesitter
+  local max_treesitter_lines = 10000
+
+  local skip_filetypes = { [""] = true, text = true, conf = true, log = true }
+
+  local attempted = {}
+
+  local function parser_installed(lang)
+    return #vim.api.nvim_get_runtime_file("parser/" .. lang .. ".*", false) > 0
+  end
+
+  local function ensure_parser(buf, cb)
+    local ft = vim.bo[buf].filetype
+    local lang = vim.treesitter.language.get_lang(ft)
+    if lang and parser_installed(lang) then return cb(true) end
+    if attempted[ft] then return cb(false) end
+    attempted[ft] = true
+
+    local loaded, ts = pcall(function()
+      require("lazy").load({ plugins = { "nvim-treesitter" } })
+      return require("nvim-treesitter")
+    end)
+    if not loaded then return cb(false) end
+
+    lang = vim.treesitter.language.get_lang(ft)
+    if not lang then return cb(false) end
+    if parser_installed(lang) then return cb(true) end
+
+    local okc, available = pcall(ts.get_available)
+    if not okc or not vim.list_contains(available, lang) then return cb(false) end
+
+    vim.notify("Installing treesitter parser: " .. lang)
+    ts.install({ lang }):await(function()
+      vim.schedule(function() cb(parser_installed(lang)) end)
     end)
   end
-end
 
--- Java foldexpr: import lines are level 1 based on the text itself (immune
--- to stale treesitter caches after undo/redo); everything else delegates.
-function _G.java_import_fold(lnum)
-  local line = vim.fn.getline(lnum)
-  if line:match('^import%s') then return 1 end
-  if lnum > 1 and vim.fn.getline(lnum - 1):match('^import%s') then
-    if line:match('^%s*$') then
-      for n = lnum + 1, math.min(lnum + 3, vim.api.nvim_buf_line_count(0)) do
-        local nxt = vim.fn.getline(n)
-        if nxt:match('^import%s') then return 1 end
-        if nxt:match('%S') then break end
+  local function fold_imports(buf)
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, 200, false)
+    local first, last
+    for i, l in ipairs(lines) do
+      if l:match('^import%s') then
+        first = first or i
+        last = i
+      elseif first and l:match('%S') and not l:match('^%s*//') then
+        break
       end
     end
-    return 0
+    if not first or last == first then return end
+
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      vim.api.nvim_win_call(win, function()
+        if vim.wo.foldmethod == 'manual' then
+          vim.cmd(('%d,%dfold'):format(first, last))
+        else
+          pcall(vim.cmd, ('%d,%dfoldclose'):format(first, last))
+        end
+      end)
+    end
   end
-  return vim.treesitter.foldexpr(lnum)
-end
 
-vim.api.nvim_create_autocmd("FileType", {
-  pattern = "*",
-  callback = function(args)
-    local buf = args.buf
-    local ft = vim.bo[buf].filetype
-    if skip_filetypes[ft] then return end
-
-    local is_diffview_buf = vim.api.nvim_buf_get_name(buf):match('^diffview://') ~= nil
-
-    if vim.bo[buf].buftype ~= "" or vim.api.nvim_buf_line_count(buf) > max_treesitter_lines then
-      local lang = vim.treesitter.language.get_lang(ft)
-      if not is_diffview_buf and lang and parser_installed(lang) then
-        vim.opt_local.foldmethod = "manual"
+  -- Java foldexpr: import lines are level 1 based on the text itself (immune
+  -- to stale treesitter caches after undo/redo); everything else delegates.
+  function _G.java_import_fold(lnum)
+    local line = vim.fn.getline(lnum)
+    if line:match('^import%s') then return 1 end
+    if lnum > 1 and vim.fn.getline(lnum - 1):match('^import%s') then
+      if line:match('^%s*$') then
+        for n = lnum + 1, math.min(lnum + 3, vim.api.nvim_buf_line_count(0)) do
+          local nxt = vim.fn.getline(n)
+          if nxt:match('^import%s') then return 1 end
+          if nxt:match('%S') then break end
+        end
       end
-      return
+      return 0
     end
+    return vim.treesitter.foldexpr(lnum)
+  end
 
-    vim.defer_fn(function()
-      if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
+  vim.api.nvim_create_autocmd("FileType", {
+    pattern = "*",
+    callback = function(args)
+      local buf = args.buf
+      local ft = vim.bo[buf].filetype
+      if skip_filetypes[ft] then return end
+
+      local is_diffview_buf = vim.api.nvim_buf_get_name(buf):match('^diffview://') ~= nil
+
+      if vim.bo[buf].buftype ~= "" or vim.api.nvim_buf_line_count(buf) > max_treesitter_lines then
+        local lang = vim.treesitter.language.get_lang(ft)
+        if not is_diffview_buf and lang and parser_installed(lang) then
+          vim.opt_local.foldmethod = "manual"
+        end
         return
       end
 
-      ensure_parser(buf, function(available)
-        if not available then return end
+      vim.defer_fn(function()
         if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
           return
         end
 
-        local ok = pcall(vim.treesitter.start, buf)
+        ensure_parser(buf, function(available)
+          if not available then return end
+          if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
+            return
+          end
 
-        if ft == 'java' and not is_diffview_buf then
-          for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-            local tab = vim.api.nvim_win_get_tabpage(win)
-            if not vim.t[tab].diffview_view_initialized then
-              if ok then
-                vim.wo[win].foldmethod = "expr"
-                vim.wo[win].foldexpr = "v:lua.java_import_fold(v:lnum)"
-                vim.wo[win].foldenable = true
-                vim.wo[win].foldlevel = 99
-              else
+          local ok = pcall(vim.treesitter.start, buf)
+
+          if ft == 'java' and not is_diffview_buf then
+            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+              local tab = vim.api.nvim_win_get_tabpage(win)
+              if not vim.t[tab].diffview_view_initialized then
+                if ok then
+                  vim.wo[win].foldmethod = "expr"
+                  vim.wo[win].foldexpr = "v:lua.java_import_fold(v:lnum)"
+                  vim.wo[win].foldenable = true
+                  vim.wo[win].foldlevel = 99
+                else
+                  vim.wo[win].foldmethod = "manual"
+                end
+              end
+            end
+            fold_imports(buf)
+          elseif ft ~= 'kotlin' then
+            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+              if vim.wo[win].foldmethod == "expr"
+                  and vim.wo[win].foldexpr == "v:lua.vim.treesitter.foldexpr()" then
                 vim.wo[win].foldmethod = "manual"
+                vim.wo[win].foldexpr = "0"
               end
             end
           end
-          fold_imports(buf)
-        elseif ft ~= 'kotlin' then
-          for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-            if vim.wo[win].foldmethod == "expr"
-                and vim.wo[win].foldexpr == "v:lua.vim.treesitter.foldexpr()" then
-              vim.wo[win].foldmethod = "manual"
-              vim.wo[win].foldexpr = "0"
-            end
+        end)
+      end, 30)
+    end,
+  })
+
+  function _G.kotlin_import_fold(lnum)
+    return vim.fn.getline(lnum):match('^import%s') and 1 or 0
+  end
+
+  vim.api.nvim_create_autocmd('FileType', {
+    pattern = 'kotlin',
+    callback = function(a)
+      if vim.bo[a.buf].buftype ~= '' then return end
+      vim.opt_local.foldmethod = 'expr'
+      vim.opt_local.foldexpr = 'v:lua.kotlin_import_fold(v:lnum)'
+      vim.opt_local.foldlevel = 0
+      vim.opt_local.foldenable = true
+    end,
+  })
+
+  local import_filetypes = { kotlin = true, java = true }
+
+  local function find_import_block(buf)
+    local first, last, lines
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
+      if l:match('^import%s') then
+        first = first or i
+        last = i
+        lines = lines or {}
+        lines[#lines + 1] = i
+      elseif first and l:match('%S') and not l:match('^%s*//') then
+        break
+      end
+    end
+    return first, last, lines
+  end
+
+  local function close_imports(buf, force)
+    if vim.api.nvim_get_current_buf() ~= buf then return end
+
+    local first, last, lines = find_import_block(buf)
+    if not first or first == last then return end
+
+    if not force then
+      local row = vim.api.nvim_win_get_cursor(0)[1]
+      if row >= first and row <= last then return end
+    end
+
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      vim.api.nvim_win_call(win, function()
+        -- foldclose from insert mode can shift the insert cursor left by one
+        -- (normal-mode round-trip); remember it and restore below.
+        local was_insert = vim.api.nvim_get_mode().mode:sub(1, 1) == 'i'
+        local saved_cursor = vim.api.nvim_win_get_cursor(win)
+        if vim.wo.foldmethod == 'manual' then
+          if vim.fn.foldclosed(first) == -1 then
+            vim.cmd(('%d,%dfold'):format(first, last))
+          end
+          vim.cmd(('silent! %dfoldclose'):format(first))
+        else
+          -- Recompute folds first: after undo/redo the cached fold levels can
+          -- be stale for trailing imports, leaving nothing to close. zX
+          -- recomputes while keeping unrelated closed folds closed.
+          pcall(vim.cmd, 'silent! normal! zX')
+          -- expr folding: closing every import line covers both the Java
+          -- single-block fold and Kotlin's per-line folds (extra calls inside
+          -- an already-closed fold are no-ops)
+          for _, lnum in ipairs(lines) do
+            pcall(vim.cmd, ('silent! %dfoldclose'):format(lnum))
+          end
+        end
+        if was_insert then
+          local now = vim.api.nvim_win_get_cursor(win)
+          if now[1] == saved_cursor[1] and now[2] ~= saved_cursor[2]
+              and vim.fn.foldclosed(saved_cursor[1]) == -1 then
+            vim.api.nvim_win_set_cursor(win, saved_cursor)
           end
         end
       end)
-    end, 30)
-  end,
-})
-
-function _G.kotlin_import_fold(lnum)
-  return vim.fn.getline(lnum):match('^import%s') and 1 or 0
-end
-
-vim.api.nvim_create_autocmd('FileType', {
-  pattern = 'kotlin',
-  callback = function(a)
-    if vim.bo[a.buf].buftype ~= '' then return end
-    vim.opt_local.foldmethod = 'expr'
-    vim.opt_local.foldexpr = 'v:lua.kotlin_import_fold(v:lnum)'
-    vim.opt_local.foldlevel = 0
-    vim.opt_local.foldenable = true
-  end,
-})
-
-local import_filetypes = { kotlin = true, java = true }
-
-local function find_import_block(buf)
-  local first, last, lines
-  for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
-    if l:match('^import%s') then
-      first = first or i
-      last = i
-      lines = lines or {}
-      lines[#lines + 1] = i
-    elseif first and l:match('%S') and not l:match('^%s*//') then
-      break
     end
   end
-  return first, last, lines
-end
 
-local function close_imports(buf, force)
-  if vim.api.nvim_get_current_buf() ~= buf then return end
+  local import_counts, import_pending = {}, {}
 
-  local first, last, lines = find_import_block(buf)
-  if not first or first == last then return end
-
-  if not force then
-    local row = vim.api.nvim_win_get_cursor(0)[1]
-    if row >= first and row <= last then return end
+  -- Undo/redo can reopen the import fold (even when the import count is
+  -- unchanged) as folds are recomputed. Re-fold whenever any import line is
+  -- found unfolded.
+  local function ensure_imports_folded(buf)
+    if not import_filetypes[vim.bo[buf].filetype] then return end
+    if vim.api.nvim_get_current_buf() ~= buf then return end
+    local first, last = find_import_block(buf)
+    if not first or first == last then return end
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      local open = false
+      vim.api.nvim_win_call(win, function()
+        for i = first, last do
+          if vim.fn.foldclosed(i) == -1 then
+            open = true; break
+          end
+        end
+      end)
+      if open then
+        close_imports(buf, true)
+        return
+      end
+    end
   end
 
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    vim.api.nvim_win_call(win, function()
-      -- foldclose from insert mode can shift the insert cursor left by one
-      -- (normal-mode round-trip); remember it and restore below.
-      local was_insert = vim.api.nvim_get_mode().mode:sub(1, 1) == 'i'
-      local saved_cursor = vim.api.nvim_win_get_cursor(win)
-      if vim.wo.foldmethod == 'manual' then
-        if vim.fn.foldclosed(first) == -1 then
-          vim.cmd(('%d,%dfold'):format(first, last))
-        end
-        vim.cmd(('silent! %dfoldclose'):format(first))
+  local function refold_retries(buf)
+    for _, ms in ipairs({ 50, 250, 600, 1200, 2000 }) do
+      vim.defer_fn(function()
+        if vim.api.nvim_buf_is_valid(buf) then ensure_imports_folded(buf) end
+      end, ms)
+    end
+  end
+
+  local function check_imports(buf, leaving_insert, force)
+    if not import_filetypes[vim.bo[buf].filetype] then return end
+
+    local n = 0
+    for _, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
+      if l:match('^import%s') then n = n + 1 end
+    end
+
+    if import_counts[buf] ~= n then
+      import_counts[buf] = n
+      import_pending[buf] = true
+      if force then
+        vim.defer_fn(function()
+          if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+        end, 50)
+        vim.defer_fn(function()
+          if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+        end, 250)
       else
-        -- Recompute folds first: after undo/redo the cached fold levels can
-        -- be stale for trailing imports, leaving nothing to close. zX
-        -- recomputes while keeping unrelated closed folds closed.
-        pcall(vim.cmd, 'silent! normal! zX')
-        -- expr folding: closing every import line covers both the Java
-        -- single-block fold and Kotlin's per-line folds (extra calls inside
-        -- an already-closed fold are no-ops)
-        for _, lnum in ipairs(lines) do
-          pcall(vim.cmd, ('silent! %dfoldclose'):format(lnum))
-        end
+        vim.schedule(function() close_imports(buf, force) end)
       end
-      if was_insert then
-        local now = vim.api.nvim_win_get_cursor(win)
-        if now[1] == saved_cursor[1] and now[2] ~= saved_cursor[2]
-            and vim.fn.foldclosed(saved_cursor[1]) == -1 then
-          vim.api.nvim_win_set_cursor(win, saved_cursor)
-        end
-      end
-    end)
-  end
-end
-
-local import_counts, import_pending = {}, {}
-
--- Undo/redo can reopen the import fold (even when the import count is
--- unchanged) as folds are recomputed. Re-fold whenever any import line is
--- found unfolded.
-local function ensure_imports_folded(buf)
-  if not import_filetypes[vim.bo[buf].filetype] then return end
-  if vim.api.nvim_get_current_buf() ~= buf then return end
-  local first, last = find_import_block(buf)
-  if not first or first == last then return end
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    local open = false
-    vim.api.nvim_win_call(win, function()
-      for i = first, last do
-        if vim.fn.foldclosed(i) == -1 then open = true; break end
-      end
-    end)
-    if open then
-      close_imports(buf, true)
-      return
     end
-  end
-end
 
-local function refold_retries(buf)
-  for _, ms in ipairs({ 50, 250, 600, 1200, 2000 }) do
-    vim.defer_fn(function()
-      if vim.api.nvim_buf_is_valid(buf) then ensure_imports_folded(buf) end
-    end, ms)
-  end
-end
-
-local function check_imports(buf, leaving_insert, force)
-  if not import_filetypes[vim.bo[buf].filetype] then return end
-
-  local n = 0
-  for _, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
-    if l:match('^import%s') then n = n + 1 end
-  end
-
-  if import_counts[buf] ~= n then
-    import_counts[buf] = n
-    import_pending[buf] = true
-    if force then
-      vim.defer_fn(function()
-        if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
-      end, 50)
-      vim.defer_fn(function()
-        if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
-      end, 250)
-    else
+    if leaving_insert and import_pending[buf] then
+      import_pending[buf] = nil
       vim.schedule(function() close_imports(buf, force) end)
     end
+
+    if force then refold_retries(buf) end
   end
 
-  if leaving_insert and import_pending[buf] then
-    import_pending[buf] = nil
-    vim.schedule(function() close_imports(buf, force) end)
-  end
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave' }, {
+    callback = function(a)
+      -- TextChanged in normal mode is undo/redo or an LSP edit: those can leave
+      -- the import fold open with the cursor sitting in the imports, so force
+      -- the re-fold. InsertLeave keeps the cursor guard.
+      check_imports(a.buf, a.event == 'InsertLeave', a.event == 'TextChanged')
+    end,
+  })
 
-  if force then refold_retries(buf) end
-end
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'BlinkCmpMenuClose',
+    callback = function()
+      local buf = vim.api.nvim_get_current_buf()
+      if vim.bo[buf].buftype == '' then
+        check_imports(buf, false)
+      end
+    end,
+  })
 
-vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave' }, {
-  callback = function(a)
-    -- TextChanged in normal mode is undo/redo or an LSP edit: those can leave
-    -- the import fold open with the cursor sitting in the imports, so force
-    -- the re-fold. InsertLeave keeps the cursor guard.
-    check_imports(a.buf, a.event == 'InsertLeave', a.event == 'TextChanged')
-  end,
-})
+  -- Accepting a completion fires BlinkCmpAccept after jdtls has applied its
+  -- import edit, so fold immediately (even with the cursor in the imports).
+  -- TextChangedI catches imports added any other way while in insert mode;
+  -- it is debounced and still respects the cursor-in-imports guard.
+  local import_generations = {}
 
-vim.api.nvim_create_autocmd('User', {
-  pattern = 'BlinkCmpMenuClose',
-  callback = function()
-    local buf = vim.api.nvim_get_current_buf()
-    if vim.bo[buf].buftype == '' then
-      check_imports(buf, false)
-    end
-  end,
-})
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'BlinkCmpAccept',
+    callback = function()
+      local buf = vim.api.nvim_get_current_buf()
+      if not import_filetypes[vim.bo[buf].filetype] then return end
+      vim.schedule(function()
+        if not vim.api.nvim_buf_is_valid(buf) then return end
+        close_imports(buf, true)
+        local _, _, lines = find_import_block(buf)
+        import_counts[buf] = lines and #lines or 0
+        import_pending[buf] = nil
+      end)
+    end,
+  })
 
--- Accepting a completion fires BlinkCmpAccept after jdtls has applied its
--- import edit, so fold immediately (even with the cursor in the imports).
--- TextChangedI catches imports added any other way while in insert mode;
--- it is debounced and still respects the cursor-in-imports guard.
-local import_generations = {}
+  vim.api.nvim_create_autocmd('TextChangedI', {
+    callback = function(a)
+      if not import_filetypes[vim.bo[a.buf].filetype] then return end
+      local buf = a.buf
+      local generation = (import_generations[buf] or 0) + 1
+      import_generations[buf] = generation
+      vim.defer_fn(function()
+        if import_generations[buf] ~= generation then return end
+        if vim.api.nvim_buf_is_valid(buf) then
+          check_imports(buf, false)
+        end
+      end, 150)
+    end,
+  })
 
-vim.api.nvim_create_autocmd('User', {
-  pattern = 'BlinkCmpAccept',
-  callback = function()
-    local buf = vim.api.nvim_get_current_buf()
-    if not import_filetypes[vim.bo[buf].filetype] then return end
-    vim.schedule(function()
-      if not vim.api.nvim_buf_is_valid(buf) then return end
-      close_imports(buf, true)
-      local _, _, lines = find_import_block(buf)
-      import_counts[buf] = lines and #lines or 0
-      import_pending[buf] = nil
-    end)
-  end,
-})
-
-vim.api.nvim_create_autocmd('TextChangedI', {
-  callback = function(a)
-    if not import_filetypes[vim.bo[a.buf].filetype] then return end
-    local buf = a.buf
+  -- TextChanged does not reliably fire for undo/redo and API-driven edits, so
+  -- also watch buffer line changes directly. When the change lands outside
+  -- insert mode (undo/redo/LSP edit) the re-fold is forced; in insert mode the
+  -- cursor-in-imports guard still applies. Buffer-local u/<C-r> mappings give
+  -- a deterministic post-undo/redo refold as well.
+  local import_attached = {}
+  local on_import_lines = vim.schedule_wrap(function(buf)
     local generation = (import_generations[buf] or 0) + 1
     import_generations[buf] = generation
     vim.defer_fn(function()
       if import_generations[buf] ~= generation then return end
-      if vim.api.nvim_buf_is_valid(buf) then
-        check_imports(buf, false)
-      end
-    end, 150)
-  end,
-})
+      if not vim.api.nvim_buf_is_valid(buf) then return end
+      local mode = vim.api.nvim_get_mode().mode
+      check_imports(buf, false, mode:sub(1, 1) ~= 'i')
+    end, 50)
+  end)
 
--- TextChanged does not reliably fire for undo/redo and API-driven edits, so
--- also watch buffer line changes directly. When the change lands outside
--- insert mode (undo/redo/LSP edit) the re-fold is forced; in insert mode the
--- cursor-in-imports guard still applies. Buffer-local u/<C-r> mappings give
--- a deterministic post-undo/redo refold as well.
-local import_attached = {}
-local on_import_lines = vim.schedule_wrap(function(buf)
-  local generation = (import_generations[buf] or 0) + 1
-  import_generations[buf] = generation
-  vim.defer_fn(function()
-    if import_generations[buf] ~= generation then return end
-    if not vim.api.nvim_buf_is_valid(buf) then return end
-    local mode = vim.api.nvim_get_mode().mode
-    check_imports(buf, false, mode:sub(1, 1) ~= 'i')
-  end, 50)
-end)
-
-local function attach_import_watch(buf)
-  if import_attached[buf] or not import_filetypes[vim.bo[buf].filetype] then return end
-  import_attached[buf] = true
-  vim.api.nvim_buf_attach(buf, false, {
-    on_lines = function(_, b) on_import_lines(b) end,
-    on_detach = function(_, b) import_attached[b] = nil end,
-  })
-  local function refold_soon()
-    vim.defer_fn(function()
-      if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
-    end, 30)
-    refold_retries(buf)
-  end
-  vim.keymap.set({ 'n', 'x' }, 'u', function()
-    refold_soon()
-    return (vim.v.count > 0 and vim.v.count or 1) .. 'u'
-  end, { buffer = buf, expr = true, silent = true, desc = 'Undo (refold imports)' })
-  vim.keymap.set({ 'n', 'x' }, '<C-r>', function()
-    refold_soon()
-    return (vim.v.count > 0 and vim.v.count or 1) .. vim.api.nvim_replace_termcodes('<C-r>', true, false, true)
-  end, { buffer = buf, expr = true, silent = true, desc = 'Redo (refold imports)' })
-end
-
-vim.api.nvim_create_autocmd({ 'FileType', 'BufEnter' }, {
-  callback = function(a) attach_import_watch(a.buf) end,
-})
-
-vim.api.nvim_create_autocmd('BufWipeout', {
-  callback = function(a)
-    import_counts[a.buf], import_pending[a.buf] = nil, nil
-    import_generations[a.buf] = nil
-    import_attached[a.buf] = nil
-  end,
-})
---tabline
-local file_icons = {
-  lua = { icon = "", color = "#51A0CF" },
-  vim = { icon = "", color = "#019833" },
-  py = { icon = "", color = "#FFBC03" },
-  js = { icon = "", color = "#CBCB41" },
-  ts = { icon = "", color = "#519ABA" },
-  jsx = { icon = "", color = "#20C2E3" },
-  tsx = { icon = "", color = "#1354BF" },
-  html = { icon = "", color = "#E44D26" },
-  css = { icon = "", color = "#663399" },
-  scss = { icon = "", color = "#F55385" },
-  json = { icon = "", color = "#CBCB41" },
-  md = { icon = "", color = "#DDDDDD" },
-  markdown = { icon = "", color = "#DDDDDD" },
-  txt = { icon = "󰈙", color = "#89E051" },
-  java = { icon = "", color = "#CC3E44" },
-  kt = { icon = "", color = "#7F52FF" },
-  go = { icon = "", color = "#00ADD8" },
-  rs = { icon = "", color = "#DEA584" },
-  c = { icon = "", color = "#599EFF" },
-  h = { icon = "", color = "#A074C4" },
-  cpp = { icon = "", color = "#519ABA" },
-  sh = { icon = "", color = "#4D5A5E" },
-  bash = { icon = "", color = "#89E051" },
-  zsh = { icon = "", color = "#89E051" },
-  yaml = { icon = "", color = "#D70000" },
-  yml = { icon = "", color = "#D70000" },
-  sql = { icon = "", color = "#DAD8D8" },
-  dockerfile = { icon = "󰡨", color = "#458EE6" },
-  makefile = { icon = "", color = "#6D8086" },
-  default = { icon = "", color = "#6D8086" },
-}
-
-local icon_hl_cache = {}
-
-local function icon_hl(color, selected)
-  local group = "BufTabIcon" .. (selected and "Sel" or "Norm") .. color:gsub("#", "")
-  if not icon_hl_cache[group] then
-    local base = vim.api.nvim_get_hl(0, {
-      name = selected and "TabLineSel" or "TabLine",
-      link = false,
+  local function attach_import_watch(buf)
+    if import_attached[buf] or not import_filetypes[vim.bo[buf].filetype] then return end
+    import_attached[buf] = true
+    vim.api.nvim_buf_attach(buf, false, {
+      on_lines = function(_, b) on_import_lines(b) end,
+      on_detach = function(_, b) import_attached[b] = nil end,
     })
-    local highlight = { fg = color }
-    if base.bg then highlight.bg = base.bg end
-    vim.api.nvim_set_hl(0, group, highlight)
-    icon_hl_cache[group] = true
+    local function refold_soon()
+      vim.defer_fn(function()
+        if vim.api.nvim_buf_is_valid(buf) then close_imports(buf, true) end
+      end, 30)
+      refold_retries(buf)
+    end
+    vim.keymap.set({ 'n', 'x' }, 'u', function()
+      refold_soon()
+      return (vim.v.count > 0 and vim.v.count or 1) .. 'u'
+    end, { buffer = buf, expr = true, silent = true, desc = 'Undo (refold imports)' })
+    vim.keymap.set({ 'n', 'x' }, '<C-r>', function()
+      refold_soon()
+      return (vim.v.count > 0 and vim.v.count or 1) .. vim.api.nvim_replace_termcodes('<C-r>', true, false, true)
+    end, { buffer = buf, expr = true, silent = true, desc = 'Redo (refold imports)' })
   end
-  return group
-end
 
-vim.api.nvim_create_autocmd("ColorScheme", {
-  callback = function() icon_hl_cache = {} end,
-})
+  vim.api.nvim_create_autocmd({ 'FileType', 'BufEnter' }, {
+    callback = function(a) attach_import_watch(a.buf) end,
+  })
 
-local tabline_cache = {}
-
-local function tabline_info(buf)
-  local path = vim.api.nvim_buf_get_name(buf)
-  local cached = tabline_cache[buf]
-  if cached and cached.path == path then return cached end
-
-  local name = vim.fn.fnamemodify(path, ":t")
-  local info = {
-    path = path,
-    name = name == "" and "[No Name]" or name,
-    icon = file_icons[name:lower()]
-        or file_icons[vim.fn.fnamemodify(name, ":e"):lower()]
-        or file_icons.default,
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    callback = function(a)
+      import_counts[a.buf], import_pending[a.buf] = nil, nil
+      import_generations[a.buf] = nil
+      import_attached[a.buf] = nil
+    end,
+  })
+  --tabline
+  local file_icons = {
+    lua = { icon = "", color = "#51A0CF" },
+    vim = { icon = "", color = "#019833" },
+    py = { icon = "", color = "#FFBC03" },
+    js = { icon = "", color = "#CBCB41" },
+    ts = { icon = "", color = "#519ABA" },
+    jsx = { icon = "", color = "#20C2E3" },
+    tsx = { icon = "", color = "#1354BF" },
+    html = { icon = "", color = "#E44D26" },
+    css = { icon = "", color = "#663399" },
+    scss = { icon = "", color = "#F55385" },
+    json = { icon = "", color = "#CBCB41" },
+    md = { icon = "", color = "#DDDDDD" },
+    markdown = { icon = "", color = "#DDDDDD" },
+    txt = { icon = "󰈙", color = "#89E051" },
+    java = { icon = "", color = "#CC3E44" },
+    kt = { icon = "", color = "#7F52FF" },
+    go = { icon = "", color = "#00ADD8" },
+    rs = { icon = "", color = "#DEA584" },
+    c = { icon = "", color = "#599EFF" },
+    h = { icon = "", color = "#A074C4" },
+    cpp = { icon = "", color = "#519ABA" },
+    sh = { icon = "", color = "#4D5A5E" },
+    bash = { icon = "", color = "#89E051" },
+    zsh = { icon = "", color = "#89E051" },
+    yaml = { icon = "", color = "#D70000" },
+    yml = { icon = "", color = "#D70000" },
+    sql = { icon = "", color = "#DAD8D8" },
+    dockerfile = { icon = "󰡨", color = "#458EE6" },
+    makefile = { icon = "", color = "#6D8086" },
+    default = { icon = "", color = "#6D8086" },
   }
-  tabline_cache[buf] = info
-  return info
-end
 
-vim.api.nvim_create_autocmd("BufWipeout", {
-  callback = function(args) tabline_cache[args.buf] = nil end,
-})
-vim.api.nvim_create_autocmd("OptionSet", {
-  pattern = "modified",
-  callback = function() vim.cmd.redrawtabline() end,
-})
+  local icon_hl_cache = {}
 
-vim.api.nvim_create_autocmd("BufWritePost", {
-  callback = function() vim.cmd.redrawtabline() end,
-})
-
-function _G.buftabline()
-  local s = {}
-  local current = vim.api.nvim_get_current_buf()
-
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.bo[buf].buflisted and vim.api.nvim_buf_get_name(buf) ~= "" then
-      local info = tabline_info(buf)
-      local selected = buf == current
-      local hl = selected and "%#TabLineSel#" or "%#TabLine#"
-
-      local icon_part = "%#" .. icon_hl(info.icon.color, selected) .. "#"
-          .. info.icon.icon .. hl .. " "
-
-      local name = info.name
-      name = name:gsub("%%", "%%%%")
-      if vim.bo[buf].modified then name = name .. " ●" end
-
-      s[#s + 1] = string.format("%s%%%d@v:lua.buftab_click@ %s%s %%X", hl, buf, icon_part, name)
+  local function icon_hl(color, selected)
+    local group = "BufTabIcon" .. (selected and "Sel" or "Norm") .. color:gsub("#", "")
+    if not icon_hl_cache[group] then
+      local base = vim.api.nvim_get_hl(0, {
+        name = selected and "TabLineSel" or "TabLine",
+        link = false,
+      })
+      local highlight = { fg = color }
+      if base.bg then highlight.bg = base.bg end
+      vim.api.nvim_set_hl(0, group, highlight)
+      icon_hl_cache[group] = true
     end
+    return group
   end
 
-  return table.concat(s) .. "%#TabLineFill#"
-end
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    callback = function() icon_hl_cache = {} end,
+  })
 
-function _G.buftab_click(buf)
-  vim.api.nvim_set_current_buf(buf)
-end
+  local tabline_cache = {}
 
-vim.o.showtabline = 2
-vim.o.tabline = "%!v:lua.buftabline()"
+  local function tabline_info(buf)
+    local path = vim.api.nvim_buf_get_name(buf)
+    local cached = tabline_cache[buf]
+    if cached and cached.path == path then return cached end
 
-vim.api.nvim_create_autocmd("BufEnter", {
-  callback = function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if b ~= vim.api.nvim_get_current_buf()
-          and vim.bo[b].buflisted
-          and vim.api.nvim_buf_get_name(b) == ""
-          and not vim.bo[b].modified
-          and vim.bo[b].buftype == "" then
-        vim.bo[b].buflisted = false
+    local name = vim.fn.fnamemodify(path, ":t")
+    local info = {
+      path = path,
+      name = name == "" and "[No Name]" or name,
+      icon = file_icons[name:lower()]
+          or file_icons[vim.fn.fnamemodify(name, ":e"):lower()]
+          or file_icons.default,
+    }
+    tabline_cache[buf] = info
+    return info
+  end
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    callback = function(args) tabline_cache[args.buf] = nil end,
+  })
+  vim.api.nvim_create_autocmd("OptionSet", {
+    pattern = "modified",
+    callback = function() vim.cmd.redrawtabline() end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    callback = function() vim.cmd.redrawtabline() end,
+  })
+
+  function _G.buftabline()
+    local s = {}
+    local current = vim.api.nvim_get_current_buf()
+
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.bo[buf].buflisted and vim.api.nvim_buf_get_name(buf) ~= "" then
+        local info = tabline_info(buf)
+        local selected = buf == current
+        local hl = selected and "%#TabLineSel#" or "%#TabLine#"
+
+        local icon_part = "%#" .. icon_hl(info.icon.color, selected) .. "#"
+            .. info.icon.icon .. hl .. " "
+
+        local name = info.name
+        name = name:gsub("%%", "%%%%")
+        if vim.bo[buf].modified then name = name .. " ●" end
+
+        s[#s + 1] = string.format("%s%%%d@v:lua.buftab_click@ %s%s %%X", hl, buf, icon_part, name)
       end
     end
-  end,
-})
 
-vim.keymap.set("n", "<Tab>", "<cmd>bnext<cr>", { desc = "Next buffer" })
-vim.keymap.set("n", "<S-Tab>", "<cmd>bprevious<cr>", { desc = "Prev buffer" })
-local function close_buffer()
-  local cur = vim.api.nvim_get_current_buf()
+    return table.concat(s) .. "%#TabLineFill#"
+  end
 
-  local bufs = vim.tbl_filter(function(b)
-    return vim.bo[b].buflisted
-  end, vim.api.nvim_list_bufs())
+  function _G.buftab_click(buf)
+    vim.api.nvim_set_current_buf(buf)
+  end
 
-  if #bufs > 1 then
-    local idx
-    for i, b in ipairs(bufs) do
-      if b == cur then
-        idx = i
-        break
+  vim.o.showtabline = 2
+  vim.o.tabline = "%!v:lua.buftabline()"
+
+  vim.api.nvim_create_autocmd("BufEnter", {
+    callback = function()
+      for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if b ~= vim.api.nvim_get_current_buf()
+            and vim.bo[b].buflisted
+            and vim.api.nvim_buf_get_name(b) == ""
+            and not vim.bo[b].modified
+            and vim.bo[b].buftype == "" then
+          vim.bo[b].buflisted = false
+        end
+      end
+    end,
+  })
+
+  vim.keymap.set("n", "<Tab>", "<cmd>bnext<cr>", { desc = "Next buffer" })
+  vim.keymap.set("n", "<S-Tab>", "<cmd>bprevious<cr>", { desc = "Prev buffer" })
+  local function close_buffer()
+    local cur = vim.api.nvim_get_current_buf()
+
+    local bufs = vim.tbl_filter(function(b)
+      return vim.bo[b].buflisted
+    end, vim.api.nvim_list_bufs())
+
+    if #bufs > 1 then
+      local idx
+      for i, b in ipairs(bufs) do
+        if b == cur then
+          idx = i
+          break
+        end
+      end
+      local target = bufs[idx - 1] or bufs[idx + 1]
+
+      for _, win in ipairs(vim.fn.win_findbuf(cur)) do
+        vim.api.nvim_win_set_buf(win, target)
       end
     end
-    local target = bufs[idx - 1] or bufs[idx + 1]
 
-    for _, win in ipairs(vim.fn.win_findbuf(cur)) do
-      vim.api.nvim_win_set_buf(win, target)
+    if vim.api.nvim_buf_is_valid(cur) then
+      local ok, err = pcall(vim.cmd.bdelete, cur)
+      if not ok then
+        vim.notify(err, vim.log.levels.WARN)
+      end
     end
   end
 
-  if vim.api.nvim_buf_is_valid(cur) then
-    local ok, err = pcall(vim.cmd.bdelete, cur)
-    if not ok then
-      vim.notify(err, vim.log.levels.WARN)
+  vim.keymap.set("n", "<leader>x", close_buffer, { desc = "Close buffer" })
+  --codeaction
+  vim.schedule(function()
+    vim.ui.select = function(items, opts, on_choice)
+      opts = opts or {}
+      if #items == 0 then return end
+
+      local format_item = opts.format_item or tostring
+      local lines = {}
+      for i, item in ipairs(items) do
+        table.insert(lines, string.format(" %d. %s ", i, format_item(item)))
+      end
+
+      local max_width = 0
+      for _, line in ipairs(lines) do
+        if #line > max_width then max_width = #line end
+      end
+      local width = math.max(max_width + 2, 30)
+      local height = #lines
+
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+
+      local win = vim.api.nvim_open_win(buf, true, {
+        relative = 'editor',
+        row = math.floor((vim.o.lines - height) / 2),
+        col = math.floor((vim.o.columns - width) / 2),
+        width = width,
+        height = height,
+        style = 'minimal',
+        border = 'rounded',
+        title = opts.prompt or ' Select ',
+        title_pos = 'center',
+      })
+
+      local close = function(choice_index)
+        if vim.api.nvim_win_is_valid(win) then
+          vim.api.nvim_win_close(win, true)
+        end
+        if choice_index then
+          on_choice(items[choice_index], choice_index)
+        else
+          on_choice(nil, nil)
+        end
+      end
+
+      vim.keymap.set('n', '<CR>', function()
+        close(vim.api.nvim_win_get_cursor(win)[1])
+      end, { buffer = buf, silent = true })
+
+      vim.keymap.set('n', 'q', function() close(nil) end, { buffer = buf, silent = true })
+      vim.keymap.set('n', '<Esc>', function() close(nil) end, { buffer = buf, silent = true })
+
+      for i = 1, math.min(#items, 9) do
+        vim.keymap.set('n', tostring(i), function() close(i) end, { buffer = buf, silent = true })
+      end
     end
+  end)
+  --search highlight
+  local timer = vim.uv.new_timer()
+  local count_ns = vim.api.nvim_create_namespace("search_count")
+  vim.api.nvim_set_hl(0, "SearchCount", { fg = "#1e1e2e", bg = "#f9e2af", bold = true })
+
+  local function clear_count()
+    vim.api.nvim_buf_clear_namespace(0, count_ns, 0, -1)
   end
-end
 
-vim.keymap.set("n", "<leader>x", close_buffer, { desc = "Close buffer" })
---codeaction
-vim.schedule(function()
-  vim.ui.select = function(items, opts, on_choice)
-    opts = opts or {}
-    if #items == 0 then return end
+  local function show_count()
+    clear_count()
+    if vim.v.hlsearch == 0 then return end
 
-    local format_item = opts.format_item or tostring
-    local lines = {}
-    for i, item in ipairs(items) do
-      table.insert(lines, string.format(" %d. %s ", i, format_item(item)))
-    end
+    local ok, sc = pcall(vim.fn.searchcount, { maxcount = 0, timeout = 100, recompute = 1 })
+    if not ok or not sc.total or sc.total == 0 then return end
 
-    local max_width = 0
-    for _, line in ipairs(lines) do
-      if #line > max_width then max_width = #line end
-    end
-    local width = math.max(max_width + 2, 30)
-    local height = #lines
+    local pos = vim.fn.searchpos(vim.fn.getreg("/"), "cenW")
+    local lnum, endcol = pos[1], pos[2]
+    if lnum == 0 then return end
 
-    local buf = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local line = vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
+    local col = endcol + vim.str_utf_end(line, endcol)
 
-    local win = vim.api.nvim_open_win(buf, true, {
-      relative = 'editor',
-      row = math.floor((vim.o.lines - height) / 2),
-      col = math.floor((vim.o.columns - width) / 2),
-      width = width,
-      height = height,
-      style = 'minimal',
-      border = 'rounded',
-      title = opts.prompt or ' Select ',
-      title_pos = 'center',
+    vim.api.nvim_buf_set_extmark(0, count_ns, lnum - 1, math.min(col, #line), {
+      virt_text = { { string.format(" %d/%d ", sc.current, sc.total), "SearchCount" } },
+      virt_text_pos = "inline",
     })
-
-    local close = function(choice_index)
-      if vim.api.nvim_win_is_valid(win) then
-        vim.api.nvim_win_close(win, true)
-      end
-      if choice_index then
-        on_choice(items[choice_index], choice_index)
-      else
-        on_choice(nil, nil)
-      end
-    end
-
-    vim.keymap.set('n', '<CR>', function()
-      close(vim.api.nvim_win_get_cursor(win)[1])
-    end, { buffer = buf, silent = true })
-
-    vim.keymap.set('n', 'q', function() close(nil) end, { buffer = buf, silent = true })
-    vim.keymap.set('n', '<Esc>', function() close(nil) end, { buffer = buf, silent = true })
-
-    for i = 1, math.min(#items, 9) do
-      vim.keymap.set('n', tostring(i), function() close(i) end, { buffer = buf, silent = true })
-    end
   end
-end)
---search highlight
-local timer = vim.uv.new_timer()
-local count_ns = vim.api.nvim_create_namespace("search_count")
-vim.api.nvim_set_hl(0, "SearchCount", { fg = "#1e1e2e", bg = "#f9e2af", bold = true })
 
-local function clear_count()
-  vim.api.nvim_buf_clear_namespace(0, count_ns, 0, -1)
-end
+  local function clear_later()
+    timer:stop()
+    timer:start(2000, 0, vim.schedule_wrap(function()
+      vim.cmd("nohlsearch")
+      clear_count()
+    end))
+  end
 
-local function show_count()
-  clear_count()
-  if vim.v.hlsearch == 0 then return end
+  local function after_search()
+    show_count()
+    clear_later()
+  end
 
-  local ok, sc = pcall(vim.fn.searchcount, { maxcount = 0, timeout = 100, recompute = 1 })
-  if not ok or not sc.total or sc.total == 0 then return end
+  vim.api.nvim_create_autocmd("CmdlineLeave", {
+    pattern = { "/", "?" },
+    callback = function()
+      if not vim.v.event.abort then vim.schedule(after_search) end
+    end,
+  })
 
-  local pos = vim.fn.searchpos(vim.fn.getreg("/"), "cenW")
-  local lnum, endcol = pos[1], pos[2]
-  if lnum == 0 then return end
+  for _, key in ipairs({ "n", "N", "*", "#" }) do
+    vim.keymap.set("n", key, function()
+      vim.schedule(after_search)
+      return key
+    end, { expr = true })
+  end
 
-  local line = vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
-  local col = endcol + vim.str_utf_end(line, endcol)
-
-  vim.api.nvim_buf_set_extmark(0, count_ns, lnum - 1, math.min(col, #line), {
-    virt_text = { { string.format(" %d/%d ", sc.current, sc.total), "SearchCount" } },
-    virt_text_pos = "inline",
+  vim.api.nvim_create_autocmd({ "CursorMoved", "InsertEnter" }, {
+    callback = clear_count,
+  })
+  --comment
+  vim.keymap.set("n", "<leader>/", "gcc", { remap = true, desc = "Toggle comment" })
+  vim.keymap.set("x", "<leader>/", "gc", { remap = true, desc = "Toggle comment" })
+  --lspstuff
+  vim.opt.completeopt = { 'menu', 'menuone', 'noinsert', 'fuzzy' }
+  vim.filetype.add({ extension = { drl = 'drools' } })
+  vim.filetype.add({
+    pattern = {
+      ['.*/%.github/workflows/.*%.ya?ml'] = 'yaml.github',
+      ['.*/%.github/actions/.*%.ya?ml'] = 'yaml.github',
+    },
+  })
+  vim.filetype.add({
+    pattern = {
+      ['.*/templates/.*%.tpl'] = 'helm',
+      ['.*/templates/.*%.ya?ml'] = 'helm',
+      ['.*/templates/.*%.txt'] = 'helm',
+      ['helmfile.*%.ya?ml'] = 'helm',
+      ['helmfile.*%.ya?ml.gotmpl'] = 'helm',
+      ['values.*%.yaml'] = 'yaml.helm-values',
+    },
+  })
+  vim.filetype.add({
+    filename = {
+      ['Jenkinsfile'] = 'groovy',
+    },
+    pattern = {
+      ['Jenkinsfile.*'] = 'groovy',
+      ['.*%.jenkinsfile'] = 'groovy',
+    },
+  })
+  vim.api.nvim_create_autocmd('LspAttach', {
+    callback = function(args)
+      vim.lsp.inlay_hint.enable(true, { bufnr = args.buf })
+    end,
   })
 end
 
-local function clear_later()
-  timer:stop()
-  timer:start(2000, 0, vim.schedule_wrap(function()
-    vim.cmd("nohlsearch")
-    clear_count()
-  end))
-end
-
-local function after_search()
-  show_count()
-  clear_later()
-end
-
-vim.api.nvim_create_autocmd("CmdlineLeave", {
-  pattern = { "/", "?" },
-  callback = function()
-    if not vim.v.event.abort then vim.schedule(after_search) end
-  end,
-})
-
-for _, key in ipairs({ "n", "N", "*", "#" }) do
-  vim.keymap.set("n", key, function()
-    vim.schedule(after_search)
-    return key
-  end, { expr = true })
-end
-
-vim.api.nvim_create_autocmd({ "CursorMoved", "InsertEnter" }, {
-  callback = clear_count,
-})
---comment
-vim.keymap.set("n", "<leader>/", "gcc", { remap = true, desc = "Toggle comment" })
-vim.keymap.set("x", "<leader>/", "gc", { remap = true, desc = "Toggle comment" })
---lspstuff
-vim.opt.completeopt = { 'menu', 'menuone', 'noinsert', 'fuzzy' }
-vim.schedule(function()
-  vim.filetype.add({ extension = { drl = 'drools' } })
-  if vim.bo.filetype == '' then
-    vim.cmd('silent! filetype detect')
-  end
-end)
-vim.filetype.add({
-  pattern = {
-    ['.*/%.github/workflows/.*%.ya?ml'] = 'yaml.github',
-    ['.*/%.github/actions/.*%.ya?ml'] = 'yaml.github',
-  },
-})
-vim.filetype.add({
-  pattern = {
-    ['.*/templates/.*%.tpl'] = 'helm',
-    ['.*/templates/.*%.ya?ml'] = 'helm',
-    ['.*/templates/.*%.txt'] = 'helm',
-    ['helmfile.*%.ya?ml'] = 'helm',
-    ['helmfile.*%.ya?ml.gotmpl'] = 'helm',
-    ['values.*%.yaml'] = 'yaml.helm-values',
-  },
-})
-vim.filetype.add({
-  filename = {
-    ['Jenkinsfile'] = 'groovy',
-  },
-  pattern = {
-    ['Jenkinsfile.*'] = 'groovy',
-    ['.*%.jenkinsfile'] = 'groovy',
-  },
-})
-vim.api.nvim_create_autocmd('LspAttach', {
-  callback = function(args)
-    vim.lsp.inlay_hint.enable(true, { bufnr = args.buf })
-  end,
-})
+vim.schedule(load_deferred)
+return { load_deferred = load_deferred }

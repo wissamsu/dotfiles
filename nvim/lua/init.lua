@@ -29,13 +29,24 @@ end
 vim.go.loadplugins = false
 local early_events = {}
 local replay_group = vim.api.nvim_create_augroup("DeferredStartupReplay", { clear = true })
-for _, event in ipairs({ "BufReadPre", "BufReadPost", "BufNewFile", "FileType", "BufEnter" }) do
+for _, event in ipairs({ "BufReadPre", "BufReadPost", "BufNewFile", "BufEnter" }) do
   vim.api.nvim_create_autocmd(event, {
     group = replay_group,
     callback = function(args)
       early_events[#early_events + 1] = { event = args.event, buf = args.buf, match = args.match }
     end,
   })
+end
+
+local lsp_loaded = false
+local lsp_group = vim.api.nvim_create_augroup("DeferredLspLoad", { clear = true })
+local function load_lsp()
+  if lsp_loaded then
+    return
+  end
+  lsp_loaded = true
+  vim.api.nvim_clear_autocmds({ group = lsp_group })
+  require("config.lsp")
 end
 
 local function load()
@@ -101,36 +112,14 @@ local function load()
     },
   })
 
-  local lsp_loaded = false
-  local lsp_group = vim.api.nvim_create_augroup("DeferredLspLoad", { clear = true })
-  local function load_lsp()
-    if lsp_loaded then
-      return
-    end
-    lsp_loaded = true
-    vim.api.nvim_clear_autocmds({ group = lsp_group })
-    require("config.lsp")
-  end
-  local function load_and_attach()
-    load_lsp()
-    -- re-fire FileType for buffers that were opened before LSP was set up
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_is_loaded(buf)
-          and vim.bo[buf].buftype == ""
-          and vim.bo[buf].filetype ~= "" then
-        vim.api.nvim_exec_autocmds("FileType", { buffer = buf, modeline = false })
-      end
-    end
-  end
-
   if vim.v.vim_did_enter == 1 then
-    vim.schedule(load_and_attach)
+    vim.schedule(load_lsp)
   else
     vim.api.nvim_create_autocmd("UIEnter", {
       group = lsp_group,
       once = true,
       callback = function()
-        vim.schedule(load_and_attach)
+        vim.schedule(load_lsp)
       end,
     })
   end
@@ -155,27 +144,40 @@ else
   end)
 end
 
+local filetype_finalized = false
+local function final_filetype_detect()
+  if filetype_finalized then
+    return
+  end
+  filetype_finalized = true
+
+  local ok_opts, opts = pcall(require, "options")
+  if ok_opts and type(opts) == "table" and opts.load_deferred then
+    opts.load_deferred()
+  end
+  load_lsp()
+
+  vim.g.did_load_filetypes = nil
+  vim.filetype.add({
+    filename = {
+      ['compose.yaml'] = 'yaml.docker-compose',
+      ['compose.yml'] = 'yaml.docker-compose',
+      ['docker-compose.yaml'] = 'yaml.docker-compose',
+      ['docker-compose.yml'] = 'yaml.docker-compose',
+    },
+    pattern = {
+      ['.*/compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
+      ['.*/docker%-compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
+    },
+  })
+  vim.cmd("filetype plugin indent on")
+  vim.cmd("doautoall filetypedetect BufRead")
+end
+
 vim.api.nvim_create_autocmd("VimEnter", {
   once = true,
   callback = function()
-    vim.schedule(function()
-      vim.g.did_load_filetypes = nil
-      vim.filetype.add({
-        filename = {
-          ['compose.yaml'] = 'yaml.docker-compose',
-          ['compose.yml'] = 'yaml.docker-compose',
-          ['docker-compose.yaml'] = 'yaml.docker-compose',
-          ['docker-compose.yml'] = 'yaml.docker-compose',
-        },
-        pattern = {
-          ['.*/compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
-          ['.*/docker%-compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
-        },
-      })
-      vim.cmd("filetype plugin indent on")
-      vim.cmd("filetype detect")
-      vim.cmd("doautoall filetypedetect BufRead")
-    end)
+    vim.schedule(final_filetype_detect)
   end,
 })
 
