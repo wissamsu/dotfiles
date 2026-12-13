@@ -15,9 +15,11 @@ function DockerBackend:can_build(proj)
 end
 
 function DockerBackend:detect(project_root)
-  return vim.fn.filereadable(project_root .. "/Dockerfile") == 1
-    or vim.fn.filereadable(project_root .. "/docker-compose.yml") == 1
-    or vim.fn.filereadable(project_root .. "/docker-compose.yaml") == 1
+  if vim.fn.filereadable(project_root .. "/Dockerfile") == 1 then return true end
+  for _, name in ipairs(require("spring-tools.docker_files").COMPOSE_NAMES) do
+    if vim.fn.filereadable(project_root .. "/" .. name) == 1 then return true end
+  end
+  return false
 end
 
 function DockerBackend:get_build_command(proj)

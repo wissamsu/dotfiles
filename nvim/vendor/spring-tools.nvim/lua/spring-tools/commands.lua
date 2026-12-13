@@ -254,6 +254,10 @@ function M.setup()
     require("spring-tools.ui.views.eureka").refresh()
   end, { desc = "Refetch Eureka applications" })
 
+  vim.api.nvim_create_user_command("SpringStartAll", function()
+    require("spring-tools.startup").start_all()
+  end, { desc = "Start all workspace services in order (eureka first, gateway last), waiting for each to respond" })
+
   -- Debugging ------------------------------------------------------------------
   vim.api.nvim_create_user_command("SpringDebug", function()
     require("spring-tools.debug_launch").debug_main()

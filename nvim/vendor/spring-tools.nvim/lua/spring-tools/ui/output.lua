@@ -85,6 +85,8 @@ M.filter = {
   trace = true,
 }
 
+local focus_sidebar -- assigned below; referenced by M.open's WinClosed autocmd
+
 local function buf_is_valid()
   return M.buf and vim.api.nvim_buf_is_valid(M.buf)
 end
@@ -220,6 +222,15 @@ function M.open()
       end
     end,
   })
+  -- Closed directly (e.g. :q on the panel): return focus to the sidebar.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = M._resize_group,
+    callback = function(args)
+      if M.win and tonumber(args.match) == M.win then
+        vim.schedule(focus_sidebar)
+      end
+    end,
+  })
   M._user_closed = false
   if #M._stored_logs > 0 then
     M._render_from_logs()
@@ -238,6 +249,16 @@ function M.stop_job()
   end
 end
 
+--- Return focus to the sidebar (spring-tools) window when the output
+--- panel closes, however it was closed (q/Esc key, :q, toggle).
+focus_sidebar = function()
+  local ok, sb = pcall(require, "spring-tools.ui.sidebar")
+  if ok and sb.win and vim.api.nvim_win_is_valid(sb.win) and not sb._closing then
+    pcall(vim.api.nvim_set_current_win, sb.win)
+  end
+end
+M._focus_sidebar = focus_sidebar
+
 function M.close()
   if M._resize_group then
     pcall(vim.api.nvim_del_augroup_by_id, M._resize_group)
@@ -254,6 +275,7 @@ function M.close()
   M._locked_source = nil
   M._view_services = {}
   M._user_closed = true
+  focus_sidebar()
 end
 
 function M.toggle()

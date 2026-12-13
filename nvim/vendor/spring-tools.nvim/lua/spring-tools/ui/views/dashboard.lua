@@ -6,6 +6,7 @@ local sidebar = require("spring-tools.ui.sidebar")
 local output = require("spring-tools.ui.output")
 local utils = require("spring-tools.utils")
 local build = require("spring-tools.build_completion")
+local docker_files = require("spring-tools.docker_files")
 local sections = require("spring-tools.ui.sections").new("dashboard")
 
 local M = {}
@@ -29,8 +30,111 @@ M._restart_timers = {}
 M._last_restart = {}
 M._auto_clean = {}
 
-function M:load_items()
-  state.set_projects(project.detect_projects(), project.workspace_root)
+local function poll_seconds()
+  local p = config.options.dashboard and config.options.dashboard.poll_seconds
+  if type(p) == "number" then return p end
+  return 1
+end
+
+--- Auto-refresh while visible: dashboard.poll_seconds (default 1, 0 = off).
+--- Lightweight: rebuilds items from already-detected projects (no
+--- re-detect) and re-renders, preserving the cursor row. Stopped via
+--- on_hide (sidebar switch/close), like Actuator/Eureka polling.
+function M._stop_poll()
+  if M._poll_timer then
+    pcall(function() M._poll_timer:stop(); M._poll_timer:close() end)
+    M._poll_timer = nil
+  end
+end
+
+function M._start_poll()
+  M._stop_poll()
+  local secs = poll_seconds()
+  if secs <= 0 then return end
+  local timer = vim.uv.new_timer()
+  if not timer then return end
+  M._poll_timer = timer
+  timer:start(math.floor(secs * 1000), math.floor(secs * 1000), function()
+    vim.schedule(function()
+      if sidebar.win and vim.api.nvim_win_is_valid(sidebar.win) and sidebar.view == "dashboard" then
+        M:load_items({ skip_detect = true })
+        sidebar.selected = math.max(1, math.min(sidebar.selected or 1, #M.items))
+        if sidebar.render then sidebar.render() end
+      end
+    end)
+  end)
+end
+M._poll_seconds = poll_seconds
+
+function M:on_hide()
+  M._stop_poll()
+end
+
+--- After a toggle+refresh, put the cursor back on the same row (refresh
+--- otherwise re-selects the active project / first item).
+local function reselect_where(pred)
+  for i, it in ipairs(M.items) do
+    if pred(it) then
+      sidebar.selected = i
+      break
+    end
+  end
+  if sidebar.render then pcall(sidebar.render) end
+end
+
+--- Run a docker compose command for a file, streaming to the output panel.
+local function run_compose_file(compose_file, cmd_str)
+  local compose_root = vim.fn.fnamemodify(compose_file, ":h")
+  if cmd_str:find("^up") then
+    for _, p in ipairs(state.get_projects()) do
+      if p.root == compose_root then
+        project.set_active_project(p)
+        break
+      end
+    end
+  end
+  local cmd = { "docker", "compose", "-f", compose_file }
+  for _, part in ipairs(vim.split(cmd_str, "%s+")) do cmd[#cmd + 1] = part end
+  output.show({ "Running: " .. table.concat(cmd, " ") }, "docker-compose")
+  vim.fn.jobstart(cmd, {
+    cwd = compose_root,
+    on_stdout = function(_, data)
+      if data then vim.schedule(function()
+        for _, l in ipairs(data) do
+          if l ~= "" then
+            table.insert(output._stored_logs, l)
+            if l:find("Started .+ in %d+") or l:find("Successfully built") then
+              sidebar.refresh()
+              vim.defer_fn(function() sidebar.refresh() end, 3000)
+            end
+          end
+        end
+        output.update_from_logs(output._stored_logs, "docker-compose")
+      end) end
+    end,
+    on_stderr = function(_, data)
+      if data then vim.schedule(function()
+        for _, l in ipairs(data) do
+          if l ~= "" then table.insert(output._stored_logs, l) end
+        end
+        output.update_from_logs(output._stored_logs, "docker-compose")
+      end) end
+    end,
+    on_exit = function()
+      vim.schedule(function()
+        docker_files.invalidate()
+        sidebar.refresh()
+      end)
+    end,
+  })
+end
+
+function M:load_items(opts)
+  opts = opts or {}
+  if not opts.skip_detect then
+    state.set_projects(project.detect_projects(), project.workspace_root)
+    docker_files.invalidate()
+  end
   local projs = state.get_projects()
   local active = project.get_active_project()
   local ws = state.get_workspace_root()
@@ -72,50 +176,72 @@ function M:load_items()
         M.items[#M.items + 1] = { type = "parent_header", project = proj, label = proj.name, section_key = sk, collapsed = is_collapsed, indent = indent }
         if not is_collapsed then
           add_project_items(proj.children, indent + 1)
-          if proj.is_virtual then
-            for _, f in ipairs({ "docker-compose.yml", "docker-compose.yaml" }) do
-              local p = proj.root .. "/" .. f
-              if vim.fn.filereadable(p) == 1 then
-                local docker_running = false
-                local ok = pcall(function()
-                  local function try_format(fmt)
-                    local lines = vim.fn.systemlist({ "docker-compose", "-f", p, "ps", "--format", fmt })
-                    if vim.v.shell_error == 0 then
-                      for _, status in ipairs(lines) do
-                        if status:find("^Up") then return true end
-                      end
-                    end
-                    return false
-                  end
-                  docker_running = try_format("{{.Status}}") or try_format("{{.State}}")
-                  if not docker_running then
-                    local out = vim.fn.system({ "docker-compose", "-f", p, "ps" })
-                    if vim.v.shell_error == 0 and out:find("Up", 1, true) then
-                      docker_running = true
-                    end
-                  end
-                  if not docker_running then
-                    local dir = vim.fn.fnamemodify(p, ":h")
-                    local name = vim.fn.fnamemodify(dir, ":t"):lower()
-                    local out = vim.fn.system({ "docker", "ps", "--filter",
-                      "label=com.docker.compose.project=" .. name, "-q" })
-                    if #out > 0 then docker_running = true end
-                  end
-                  if not docker_running then
-                    local out = vim.fn.system({ "docker", "ps", "-q" })
-                    if #out > 0 then docker_running = true end
-                  end
-                end)
-                M.items[#M.items + 1] = { type = "docker", label = "docker-compose", compose_file = p, indent = 1, is_running = docker_running }
-                break
-              end
+          -- Parent/workspace compose files (any naming: docker-compose.*,
+          -- compose.yaml, compose2.yaml, …), shown for virtual and real
+          -- aggregator parents alike.
+          for _, p in ipairs(docker_files.compose_files(proj.root)) do
+            local csk = "compose:" .. p
+            local c_collapsed = sections:is_collapsed(csk)
+            M.items[#M.items + 1] = {
+              type = "docker", label = vim.fn.fnamemodify(p, ":t"),
+              compose_file = p, project_root = proj.root,
+              section_key = csk, collapsed = c_collapsed, indent = indent + 1,
+              is_running = docker_files.running(p),
+            }
+            if not c_collapsed then
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d",
+                compose_file = p, project_root = proj.root, cmd_args = "up -d", indent = indent + 2 }
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d --build",
+                compose_file = p, project_root = proj.root, cmd_args = "up -d --build", indent = indent + 2 }
             end
           end
         end
       else
         local item = build_project_item(proj)
         item.indent = indent
+        -- Docker rows for this service (every compose file + Dockerfile)
+        -- are shown only when the service row is expanded (Enter / O).
+        -- Services without Docker files keep the plain row (Enter = menu).
+        local compose_list = docker_files.compose_files(proj.root)
+        local df = docker_files.dockerfile(proj.root)
+        local has_docker_rows = #compose_list > 0 or df ~= nil
+        local sk = has_docker_rows and ("svc:" .. proj.root) or nil
+        local collapsed = sk and sections:is_collapsed(sk) or false
+        if sk then
+          item.section_key = sk
+          item.collapsed = collapsed
+        end
         table.insert(M.items, item)
+        if sk and not collapsed then
+          M.items[#M.items + 1] = {
+            type = "project_actions", label = "run / stop / logs…",
+            project = proj, backend = item.backend, status = item.status,
+            project_root = proj.root, indent = indent + 1,
+          }
+          for _, cf in ipairs(compose_list) do
+            local csk = "compose:" .. cf
+            local c_collapsed = sections:is_collapsed(csk)
+            M.items[#M.items + 1] = {
+              type = "docker", label = vim.fn.fnamemodify(cf, ":t"),
+              compose_file = cf, project_root = proj.root,
+              section_key = csk, collapsed = c_collapsed,
+              indent = indent + 1, is_running = docker_files.running(cf),
+            }
+            if not c_collapsed then
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d",
+                compose_file = cf, project_root = proj.root, cmd_args = "up -d", indent = indent + 2 }
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d --build",
+                compose_file = cf, project_root = proj.root, cmd_args = "up -d --build", indent = indent + 2 }
+            end
+          end
+          if df then
+            M.items[#M.items + 1] = {
+              type = "dockerfile", label = "Dockerfile", dockerfile = df,
+              project_root = proj.root, indent = indent + 1,
+              is_built = docker_files.image_built(docker_files.tag(proj.root)),
+            }
+          end
+        end
       end
     end
   end
@@ -129,6 +255,12 @@ function M:load_items()
   else
     add_project_items(projs)
   end
+
+  -- Run-all at the bottom: starts every leaf service in dependency
+  -- order, waiting for each to respond (see :SpringStartAll).
+  M.items[#M.items + 1] = { type = "start_all", label = "Run all microservices" }
+
+  if not M._poll_timer then M._start_poll() end
 end
 
 function M:render_item(item, selected)
@@ -142,20 +274,37 @@ function M:render_item(item, selected)
     local hl = selected and "SpringToolsSelected" or "SpringToolsParentHeader"
     return { { indent .. icon .. "  " .. item.label, hl } }
   end
-  if item.type == "docker" then
+  if item.type == "project_actions" then
     local indent = string.rep("  ", item.indent or 1)
-    local is_running = item.is_running or false
+    local hl = selected and "SpringToolsSelected" or "SpringToolsAccent"
+    return { { indent .. "  \u{25b6} " .. (item.label or "run / stop / logs…"), hl } }
+  end
+  if item.type == "docker_cmd" then
+    local indent = string.rep("  ", item.indent or 2)
+    local hl = selected and "SpringToolsSelected" or "SpringToolsAccent"
+    return { { indent .. "  \u{25b6} " .. (item.label or ""), hl } }
+  end
+  if item.type == "start_all" then
+    local hl = selected and "SpringToolsSelected" or "SpringToolsAccent"
+    return { { "  \u{25b6} " .. (item.label or "Run all microservices"), hl } }
+  end
+  if item.type == "docker" or item.type == "dockerfile" then
+    local indent = string.rep("  ", item.indent or 1)
+    local is_dockerfile = item.type == "dockerfile"
+    local is_running = is_dockerfile and item.is_built or item.is_running or false
     local dot = is_running and "\u{25cf}" or "\u{25cb}"
     local dot_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
+    local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or ""
     local label = item.label or "docker-compose"
-    local status_tag = is_running and "running" or "stopped"
+    local status_tag = is_dockerfile and (is_running and "built" or "no image")
+      or (is_running and "running" or "stopped")
     local status_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
     if selected then
-      return { { indent .. "  " .. dot .. " " .. label .. " " .. status_tag, "SpringToolsSelected" } }
+      return { { indent .. "  " .. fold_icon .. dot .. " " .. label .. " " .. status_tag, "SpringToolsSelected" } }
     end
     return { {
       segments = {
-        { indent .. "  " .. dot .. " ", dot_hl },
+        { indent .. "  " .. fold_icon .. dot .. " ", dot_hl },
         { label, "SpringToolsDashboardProject" },
         { " " .. status_tag, status_hl },
       },
@@ -206,15 +355,16 @@ function M:render_item(item, selected)
 
   local indent = string.rep("  ", item.indent or 0)
   local active_mark = item.is_active and "\u{2605} " or "  "
+  local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or ""
 
   if selected then
-    local line = indent .. active_mark .. dot .. " " .. proj.name .. " " .. auto_restart .. status_tag .. (build_type and " " .. build_type or "")
+    local line = indent .. fold_icon .. active_mark .. dot .. " " .. proj.name .. " " .. auto_restart .. status_tag .. (build_type and " " .. build_type or "")
     return { { line, "SpringToolsSelected" } }
   end
 
   return { {
     segments = {
-      { indent .. active_mark .. dot .. " ", dot_hl },
+      { indent .. fold_icon .. active_mark .. dot .. " ", dot_hl },
       { proj.name, "SpringToolsDashboardProject" },
       { " " .. auto_restart .. status_tag, status_hl },
       { build_type and " " .. build_type or "", build_type and "SpringToolsDashboardBuildType" or nil },
@@ -225,9 +375,96 @@ end
 function M:on_activate(idx)
   local item = M.items[idx]
   if not item or item.type == "workspace" then return end
+  if item.type == "start_all" then
+    require("spring-tools.startup").start_all()
+    return
+  end
   if item.type == "parent_header" then
+    local proot = item.project and item.project.root
     sections:toggle(item.section_key)
     sidebar.refresh()
+    reselect_where(function(it) return it.type == "parent_header" and it.project and it.project.root == proot end)
+    return
+  end
+  -- Expandable service row (has Docker files): Enter toggles its
+  -- compose/Dockerfile rows; the run menu lives on the first child row.
+  if item.type == "project" and item.section_key then
+    local proot = item.project and item.project.root
+    sections:toggle(item.section_key)
+    sidebar.refresh()
+    reselect_where(function(it) return it.type == "project" and it.project and it.project.root == proot end)
+    return
+  end
+  if item.type == "dockerfile" then
+    local df = item.dockerfile
+    local proj_root = item.project_root
+    local tag = docker_files.tag(proj_root)
+    local spec = docker_files.build_command(proj_root, state.get_workspace_root())
+    if not spec then
+      utils.notify("No Dockerfile found for " .. tostring(proj_root), vim.log.levels.WARN)
+      return
+    end
+    local function run_job(cmd_list, cwd, title, on_done)
+      output.show({ "Running: " .. table.concat(cmd_list, " ") }, title)
+      vim.fn.jobstart(cmd_list, {
+        cwd = cwd,
+        on_stdout = function(_, data)
+          if data then vim.schedule(function()
+            for _, l in ipairs(data) do if l ~= "" then table.insert(output._stored_logs, l) end end
+            output.update_from_logs(output._stored_logs, title)
+          end) end
+        end,
+        on_stderr = function(_, data)
+          if data then vim.schedule(function()
+            for _, l in ipairs(data) do if l ~= "" then table.insert(output._stored_logs, l) end end
+            output.update_from_logs(output._stored_logs, title)
+          end) end
+        end,
+        on_exit = function(_, code)
+          vim.schedule(function()
+            docker_files.invalidate()
+            sidebar.refresh()
+            if on_done then on_done(code) end
+          end)
+        end,
+      })
+    end
+    local function run_image()
+      local port
+      pcall(function() port = require("spring-tools.ports").get_http_port(proj_root) end)
+      local cmd = { "docker", "run", "--rm", "--name", tag }
+      if port then cmd[#cmd + 1] = "-p"; cmd[#cmd + 1] = tostring(port) .. ":" .. tostring(port) end
+      cmd[#cmd + 1] = tag
+      run_job(cmd, proj_root, tag)
+    end
+    local menu = {
+      { label = "  Build image (" .. table.concat(spec.cmd, " ") .. ")", action = function() run_job(spec.cmd, spec.cwd, tag) end },
+      { label = "  Build & run", action = function()
+        run_job(spec.cmd, spec.cwd, tag, function(code)
+          if code == 0 then run_image()
+          else utils.notify("Docker build failed (exit " .. tostring(code) .. ")", vim.log.levels.ERROR) end
+        end)
+      end },
+      { label = "  Open Dockerfile", action = function() sidebar.open_in_main(df, 1) end },
+    }
+    M.show_actions(menu)
+    return
+  end
+  if item.type == "docker_cmd" then
+    run_compose_file(item.compose_file, item.cmd_args or "up -d")
+    return
+  end
+  -- Compose row: Enter expands to the two `up` commands; Enter again
+  -- while running runs `docker compose down` directly.
+  if item.type == "docker" and item.section_key then
+    if item.is_running then
+      run_compose_file(item.compose_file, "down")
+      return
+    end
+    local cf = item.compose_file
+    sections:toggle(item.section_key)
+    sidebar.refresh()
+    reselect_where(function(it) return it.type == "docker" and it.compose_file == cf end)
     return
   end
   if item.type == "docker" then
@@ -413,15 +650,12 @@ function M:on_activate(idx)
 
   local menu = {}
 
-  local function has_docker_compose()
-    local ws = state.get_workspace_root()
-    if not ws then return nil end
-    if vim.fn.filereadable(ws .. "/docker-compose.yml") == 1 then return ws .. "/docker-compose.yml" end
-    if vim.fn.filereadable(ws .. "/docker-compose.yaml") == 1 then return ws .. "/docker-compose.yaml" end
-    return nil
-  end
-  local docker_compose = has_docker_compose()
-  local has_dockerfile = vim.fn.filereadable(proj.root .. "/Dockerfile") == 1
+  local proj_compose = docker_files.first_compose(proj.root)
+  local docker_compose = proj_compose or docker_files.first_compose(state.get_workspace_root())
+  local has_dockerfile = docker_files.dockerfile(proj.root) ~= nil
+  local has_docker = proj.build_type == "docker" or proj_compose ~= nil or has_dockerfile
+  local docker_spec = has_dockerfile
+    and docker_files.build_command(proj.root, state.get_workspace_root()) or nil
 
   if item.status ~= "running" then
     local run_items = {}
@@ -466,10 +700,15 @@ function M:on_activate(idx)
         common_items[#common_items + 1] = { label = "  gradle " .. task, action = function() save_and_run("gradle " .. task) end }
       end
     end
-    if proj.build_type == "docker" or vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1 then
+    if has_docker then
       local docker_items = {}
-      if has_dockerfile then
-        docker_items[#docker_items + 1] = { label = "  docker build -t " .. proj.name .. " .", action = function() save_and_run("docker build -t " .. proj.name .. " .") end }
+      if has_dockerfile and docker_spec then
+        local bcmd = docker_spec.cmd
+        if docker_spec.cwd ~= proj.root then
+          bcmd = { "docker", "build", "-f", docker_files.dockerfile(proj.root), "-t", docker_files.tag(proj.root), docker_spec.cwd }
+        end
+        local bstr = table.concat(bcmd, " ")
+        docker_items[#docker_items + 1] = { label = "  " .. bstr, action = function() save_and_run(bstr) end }
       end
       if docker_compose then
         docker_items[#docker_items + 1] = { label = "  docker-compose up", action = function() save_and_run("docker-compose -f " .. docker_compose .. " up") end }
@@ -491,7 +730,7 @@ function M:on_activate(idx)
     menu[#menu + 1] = { label = "  View logs", action = function() M.show_logs(proj) end }
   end
   if item.status == "running" then
-    if proj.build_type == "docker" or vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1 then
+    if docker_compose then
       menu[#menu + 1] = { label = "  Stop (docker compose down)", action = function() save_and_run("docker-compose -f " .. docker_compose .. " down"); sidebar.refresh() end }
       menu[#menu + 1] = { label = "  View logs", action = function() save_and_run("docker-compose -f " .. docker_compose .. " logs --tail 50"); end }
       menu[#menu + 1] = { label = "  Restart", action = function() save_and_run("docker-compose -f " .. docker_compose .. " up --build"); end }
@@ -500,11 +739,13 @@ function M:on_activate(idx)
       menu[#menu + 1] = { label = "  View logs", action = function() M.show_logs(proj) end }
       menu[#menu + 1] = { label = "  Restart", action = do_restart }
     end
-    if proj.build_type == "docker" or vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1 then
+    if has_docker then
       local docker_items = {}
       docker_items[#docker_items + 1] = { label = "  docker ps", action = function() save_and_run("docker ps") end }
       docker_items[#docker_items + 1] = { label = "  docker logs " .. proj.name, action = function() save_and_run("docker logs -f " .. proj.name) end }
-      docker_items[#docker_items + 1] = { label = "  docker-compose logs", action = function() save_and_run("docker-compose -f " .. docker_compose .. " logs -f") end }
+      if docker_compose then
+        docker_items[#docker_items + 1] = { label = "  docker-compose logs", action = function() save_and_run("docker-compose -f " .. docker_compose .. " logs -f") end }
+      end
       menu[#menu + 1] = { label = " Docker (" .. #docker_items .. ")", submenu = docker_items }
     end
     local ar_on = M._auto_restart[proj.root]
@@ -1077,9 +1318,10 @@ end
 
 function M.show_logs(proj)
   -- For docker projects, stream docker compose logs
-  if proj.build_type == "docker" or vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1 then
+  local proj_compose = docker_files.first_compose(proj.root)
+  if proj.build_type == "docker" or proj_compose then
     output.show({ "Fetching docker compose logs..." }, proj.name)
-    local compose_file = vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1 and (proj.root .. "/docker-compose.yml") or (proj.root .. "/docker-compose.yaml")
+    local compose_file = proj_compose
     local cmd = "docker-compose -f " .. vim.fn.shellescape(compose_file) .. " logs --tail 50"
     vim.fn.jobstart({ "sh", "-c", cmd }, {
       stdout_buffered = true,

@@ -62,6 +62,13 @@ M.defaults = {
     timeout = 10,          -- seconds
     poll_seconds = 1,      -- auto-refresh while the Eureka tab is visible (0 = off)
   },
+  startup = {
+    timeout_seconds = 120, -- per-service wait-for-responding budget in :SpringStartAll
+    poll_seconds = 2,      -- health probe interval while waiting
+  },
+  dashboard = {
+    poll_seconds = 1,      -- auto-refresh (statuses only, no re-detect) while Dashboard is visible (0 = off)
+  },
   http_client = {
     -- .env files (relative to project root) used for {{var}} / ${var} substitution
     env_files = { ".env", ".env.local" },

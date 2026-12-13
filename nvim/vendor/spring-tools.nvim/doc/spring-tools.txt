@@ -79,6 +79,7 @@ Core:
   :SpringActuatorProfile [p|url]  Actuator base URL / remote profile *SpringActuatorProfile*
   :SpringEureka [url]          Eureka discovery view (instances)  *SpringEureka*
   :SpringEurekaRefresh         Refetch Eureka applications        *SpringEurekaRefresh*
+  :SpringStartAll              Start all services in order, wait healthy *SpringStartAll*
   :SpringDebug                 Debug main class (nvim-dap)        *SpringDebug*
   :SpringDebugTest[Method]     Debug test class/method            *SpringDebugTest*
   :SpringDebugAttach           Attach to remote JVM (JDWP)        *SpringDebugAttach*

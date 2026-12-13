@@ -116,8 +116,10 @@ end
 
 function SpringBootBackend:_is_docker_compose(proj)
   if not proj or not proj.root then return false end
-  return vim.fn.filereadable(proj.root .. "/docker-compose.yml") == 1
-      or vim.fn.filereadable(proj.root .. "/docker-compose.yaml") == 1
+  for _, name in ipairs(require("spring-tools.docker_files").COMPOSE_NAMES) do
+    if vim.fn.filereadable(proj.root .. "/" .. name) == 1 then return true end
+  end
+  return false
 end
 
 SpringBootBackend._dc_cache = {}

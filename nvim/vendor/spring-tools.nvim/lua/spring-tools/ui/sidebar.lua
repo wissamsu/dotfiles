@@ -580,6 +580,7 @@ local function is_foldable(item)
   if not (item.section_key or item.key) then return false end
   local t = item.type
   return t == "header" or t == "section_header" or t == "project_header" or t == "parent_header"
+      or t == "project" or t == "docker"
       or t == "file_section" or t == "section" or t == "class" or t == "run_header" or t == "common_header"
 end
 

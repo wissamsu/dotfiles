@@ -545,6 +545,74 @@ if ok_eu then
   end
 end
 
+-- Startup chain: ordering + health classification (pure)
+local ok_su, startup = pcall(require, "spring-tools.startup")
+check("startup module loads", ok_su)
+if ok_su then
+  local ordered = startup.ordered({
+    { name = "gateway" }, { name = "user-service" }, { name = "eureka-service" },
+    { name = "api-gateway" }, { name = "automation-service" },
+  })
+  local names = vim.tbl_map(function(p) return p.name end, ordered)
+  check("startup order eureka first, gateway last",
+    names[1] == "eureka-service" and names[4] == "api-gateway" and names[5] == "gateway"
+      and names[2] == "automation-service" and names[3] == "user-service", table.concat(names, ","))
+  check("startup classify UP ready", startup.classify("UP", nil) == "ready")
+  check("startup classify DOWN ready (responding)", startup.classify("DOWN", nil) == "ready")
+  check("startup classify HTTP 401 ready", startup.classify(nil, "HTTP 401 for http://x") == "ready")
+  check("startup classify conn-refused waits", startup.classify(nil, "curl exited 7 for http://x") == "wait")
+end
+
+-- Docker files: compose/Dockerfile discovery + root-context build detection
+local ok_df, docker_files = pcall(require, "spring-tools.docker_files")
+check("docker_files module loads", ok_df)
+if ok_df then
+  local ws = vim.fn.tempname()
+  local svc = ws .. "/svc-a"
+  vim.fn.mkdir(svc, "p")
+  vim.fn.writefile({ "<project></project>" }, ws .. "/pom.xml")
+  vim.fn.writefile({ "services: {}" }, svc .. "/compose.yaml")
+  vim.fn.writefile({ "services: {}" }, svc .. "/compose2.yaml")
+  vim.fn.writefile({ "FROM x", "COPY . .", "RUN mvn -pl svc-a -am package -DskipTests" }, svc .. "/Dockerfile")
+  local files = docker_files.compose_files(svc)
+  check("docker_files compose discovery",
+    #files == 2 and files[1]:find("compose%.yaml$") and files[2]:find("compose2%.yaml$")
+      and docker_files.first_compose(svc) == files[1], vim.inspect(files))
+  check("docker_files dockerfile found", docker_files.dockerfile(svc) == svc .. "/Dockerfile")
+  local spec = docker_files.build_command(svc, ws)
+  check("docker_files root-context build",
+    spec ~= nil and spec.cwd == ws and spec.cmd[3] == "-f" and spec.cmd[4] == "svc-a/Dockerfile"
+      and spec.cmd[6] == "svc-a", vim.inspect(spec))
+  local spec_local = docker_files.build_command(svc, svc)
+  check("docker_files local build fallback",
+    spec_local ~= nil and spec_local.cwd == svc and spec_local.cmd[#spec_local.cmd] == ".",
+    vim.inspect(spec_local))
+  check("docker_files running(missing file) false", docker_files.running(ws .. "/nope.yaml") == false)
+  check("docker_files invalidate works", pcall(docker_files.invalidate)
+    and docker_files.running(ws .. "/nope.yaml") == false)
+  check("docker_files has_docker", docker_files.has_docker(svc) and not docker_files.has_docker(ws .. "/nope"))
+end
+
+-- Dashboard poll lifecycle (mirrors Actuator/Eureka)
+local ok_db, dash = pcall(require, "spring-tools.ui.views.dashboard")
+check("dashboard module loads", ok_db)
+if ok_db then
+  local cfgd = require("spring-tools.config")
+  cfgd.options.dashboard = cfgd.options.dashboard or {}
+  local saved_dpoll = cfgd.options.dashboard.poll_seconds
+  cfgd.options.dashboard.poll_seconds = 3600
+  dash._start_poll()
+  check("dashboard poll starts timer", dash._poll_timer ~= nil and dash._poll_seconds() == 3600)
+  dash:on_hide()
+  check("dashboard poll stops on hide", dash._poll_timer == nil)
+  cfgd.options.dashboard.poll_seconds = 0
+  dash._start_poll()
+  check("dashboard poll off at 0", dash._poll_timer == nil)
+  cfgd.options.dashboard.poll_seconds = saved_dpoll
+  local out_mod = require("spring-tools.ui.output")
+  check("output focus_sidebar helper exists", type(out_mod._focus_sidebar) == "function")
+end
+
 -- Doctor + debug config builders (no side effects)
 local ok_doc, doctor = pcall(require, "spring-tools.doctor")
 check("doctor loads", ok_doc)
