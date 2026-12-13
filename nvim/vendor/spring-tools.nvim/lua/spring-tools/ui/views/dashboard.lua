@@ -7,21 +7,45 @@ local output = require("spring-tools.ui.output")
 local utils = require("spring-tools.utils")
 local build = require("spring-tools.build_completion")
 local docker_files = require("spring-tools.docker_files")
+local icons = require("spring-tools.ui.icons")
 local sections = require("spring-tools.ui.sections").new("dashboard")
 
 local M = {}
 
 M.title = "Dashboard"
 
+local poll_seconds -- assigned below; used by M.header
+
 function M.header()
   local count = #state.get_projects()
   local ws = state.get_workspace_root()
+  local title
   if ws and count > 1 then
-    local ws_name = vim.fn.fnamemodify(ws, ":t")
-    return { { "Spring Tools \u{b7} 1 workspace \u{b7} " .. count .. " project" .. (count ~= 1 and "s" or ""), "SpringToolsHeader" } }
+    title = "Spring Tools \u{b7} " .. vim.fn.fnamemodify(ws, ":t") .. " \u{b7} " .. count .. " project" .. (count ~= 1 and "s" or "")
+  else
+    title = "Spring Tools \u{b7} " .. count .. " project" .. (count ~= 1 and "s" or "")
   end
-  local parts = { "Spring Tools \u{b7} " .. count .. " project" .. (count ~= 1 and "s" or "") }
-  return { { table.concat(parts, ""), "SpringToolsHeader" } }
+  local lines = { { title, "SpringToolsHeader" } }
+  -- Summary line from loaded project items (running/failed/stopped).
+  local running, failed, stopped, seen = 0, 0, 0, 0
+  for _, it in ipairs(M.items or {}) do
+    if it.type == "project" then
+      seen = seen + 1
+      if it.status == "running" then running = running + 1
+      elseif it.status == "failed" then failed = failed + 1
+      else stopped = stopped + 1 end
+    end
+  end
+  if seen > 0 then
+    local segs = { { "  ", "SpringToolsDim" } }
+    if running > 0 then segs[#segs + 1] = { "\u{25cf} " .. running .. " running   ", "SpringToolsRunning" } end
+    if failed > 0 then segs[#segs + 1] = { "\u{25cf} " .. failed .. " failed   ", "SpringToolsError" } end
+    segs[#segs + 1] = { stopped .. " stopped", "SpringToolsDim" }
+    local secs = poll_seconds()
+    if secs > 0 then segs[#segs + 1] = { "   \u{21bb} " .. tostring(secs) .. "s", "SpringToolsDim" } end
+    lines[#lines + 1] = { segments = segs }
+  end
+  return lines
 end
 
 M.items = {}
@@ -30,7 +54,7 @@ M._restart_timers = {}
 M._last_restart = {}
 M._auto_clean = {}
 
-local function poll_seconds()
+poll_seconds = function()
   local p = config.options.dashboard and config.options.dashboard.poll_seconds
   if type(p) == "number" then return p end
   return 1
@@ -168,6 +192,14 @@ function M:load_items(opts)
   local active = project.get_active_project()
   local ws = state.get_workspace_root()
   M.items = {}
+  -- Column widths for aligned status text (project names / docker labels).
+  M._name_pad, M._docker_label_pad = 0, 10
+  for _, proj in ipairs(projs) do
+    M._name_pad = math.max(M._name_pad, #tostring(proj.name))
+    for _, cf in ipairs(docker_files.compose_files(proj.root)) do
+      M._docker_label_pad = math.max(M._docker_label_pad, #vim.fn.fnamemodify(cf, ":t"))
+    end
+  end
 
   -- Restore persisted auto-restart toggles
   if utils.cache.data then
@@ -202,7 +234,13 @@ function M:load_items(opts)
       if has_children then
         local sk = "parent:" .. proj.root
         local is_collapsed = sections:is_collapsed(sk)
-        M.items[#M.items + 1] = { type = "parent_header", project = proj, label = proj.name, section_key = sk, collapsed = is_collapsed, indent = indent }
+        local child_running = 0
+        for _, child in ipairs(proj.children or {}) do
+          local cbe = project.get_backend_for_project(child)
+          if cbe and cbe:get_status(child) == "running" then child_running = child_running + 1 end
+        end
+        M.items[#M.items + 1] = { type = "parent_header", project = proj, label = proj.name, section_key = sk, collapsed = is_collapsed, indent = indent,
+          svc_count = #(proj.children or {}), running_count = child_running }
         if not is_collapsed then
           add_project_items(proj.children, indent + 1)
           -- Parent/workspace compose files (any naming: docker-compose.*,
@@ -302,7 +340,15 @@ function M:render_item(item, selected)
     local icon = item.collapsed and "\u{25b8}" or "\u{25be}"
     local indent = string.rep("  ", item.indent or 0)
     local hl = selected and "SpringToolsSelected" or "SpringToolsParentHeader"
-    return { { indent .. icon .. "  " .. item.label, hl } }
+    local counts = item.svc_count
+      and ("  (" .. tostring(item.svc_count) .. " services · " .. tostring(item.running_count or 0) .. " running)") or ""
+    if selected then
+      return { { indent .. icon .. "  " .. item.label .. counts, hl } }
+    end
+    return { { segments = {
+      { indent .. icon .. "  " .. item.label, hl },
+      { counts, "SpringToolsDim" },
+    } } }
   end
   if item.type == "project_actions" then
     local indent = string.rep("  ", item.indent or 1)
@@ -315,28 +361,34 @@ function M:render_item(item, selected)
     return { { indent .. "  \u{25b6} " .. (item.label or ""), hl } }
   end
   if item.type == "start_all" then
-    local hl = selected and "SpringToolsSelected" or "SpringToolsAccent"
-    return { { "  \u{25b6} " .. (item.label or "Run all microservices"), hl } }
+    local sel = selected and "SpringToolsSelected" or nil
+    return { { segments = {
+      { "  \u{25b6} ", sel or "SpringToolsAccent" },
+      { item.label or "Run all microservices", sel or "SpringToolsAccent" },
+      { "  (eureka \u{2192} services \u{2192} gateway)", sel or "SpringToolsDim" },
+    } } }
   end
   if item.type == "docker" or item.type == "dockerfile" then
     local indent = string.rep("  ", item.indent or 1)
     local is_dockerfile = item.type == "dockerfile"
     local is_running = is_dockerfile and item.is_built or item.is_running or false
-    local dot = is_running and "\u{25cf}" or "\u{25cb}"
+    local dot = is_running and "\u{25cf}" or " "
     local dot_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
-    local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or ""
+    local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or "  "
     local label = item.label or "docker-compose"
+    local label_padded = string.format("%-" .. tostring(M._docker_label_pad or #label) .. "s", label)
     local status_tag = is_dockerfile and (item.is_built == nil and "dockerfile" or (is_running and "built" or "no image"))
       or (is_running and "running" or "stopped")
     local status_hl = is_running and "SpringToolsRunning" or "SpringToolsDashboardStatus"
     if selected then
-      return { { indent .. "  " .. fold_icon .. dot .. " " .. label .. " " .. status_tag, "SpringToolsSelected" } }
+      return { { indent .. "  " .. fold_icon .. dot .. " " .. icons.misc.docker .. " " .. label_padded .. " " .. status_tag, "SpringToolsSelected" } }
     end
     return { {
       segments = {
         { indent .. "  " .. fold_icon .. dot .. " ", dot_hl },
-        { label, "SpringToolsDashboardProject" },
-        { " " .. status_tag, status_hl },
+        { icons.misc.docker .. " ", "SpringToolsAccent" },
+        { label_padded .. " ", "SpringToolsDim" },
+        { status_tag, status_hl },
       },
     } }
   end
@@ -355,7 +407,7 @@ function M:render_item(item, selected)
     dot = "\u{25cf}"
     dot_hl = "SpringToolsError"
   else
-    dot = "\u{25cb}"
+    dot = " "
     dot_hl = "SpringToolsDim"
   end
 
@@ -385,17 +437,22 @@ function M:render_item(item, selected)
 
   local indent = string.rep("  ", item.indent or 0)
   local active_mark = item.is_active and "\u{2605} " or "  "
-  local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or ""
+  local fold_icon = item.section_key and (item.collapsed and "\u{25b8} " or "\u{25be} ") or "  "
+  local name_padded = string.format("%-" .. tostring(M._name_pad or #proj.name) .. "s", proj.name)
+  local proj_icon = proj.build_type == "docker" and icons.misc.docker or icons.misc.java
+  -- Expanded service stands out so its children are easy to attribute.
+  local name_hl = (item.section_key and not item.collapsed) and "SpringToolsAccent" or "SpringToolsDashboardProject"
 
   if selected then
-    local line = indent .. fold_icon .. active_mark .. dot .. " " .. proj.name .. " " .. auto_restart .. status_tag .. (build_type and " " .. build_type or "")
+    local line = indent .. fold_icon .. active_mark .. dot .. " " .. proj_icon .. " " .. name_padded .. " " .. auto_restart .. status_tag .. (build_type and " " .. build_type or "")
     return { { line, "SpringToolsSelected" } }
   end
 
   return { {
     segments = {
       { indent .. fold_icon .. active_mark .. dot .. " ", dot_hl },
-      { proj.name, "SpringToolsDashboardProject" },
+      { proj_icon .. " ", "SpringToolsAccent" },
+      { name_padded .. " ", name_hl },
       { " " .. auto_restart .. status_tag, status_hl },
       { build_type and " " .. build_type or "", build_type and "SpringToolsDashboardBuildType" or nil },
     },

@@ -172,12 +172,19 @@ function M:render_item(item, selected)
     return { { pad .. "@" .. item.bean.name .. "()", hl } }
   end
   local pad = item._indent and string.rep("  ", item._indent + 3) or "      "
-  local hl = selected and "SpringToolsSelected" or "SpringToolsBeanName"
-  local label = item.bean.name
+  local icons = require("spring-tools.ui.icons")
+  local icon = icons.bean_types[item.bean.type]
+  local icon_hl = icons.bean_type_hl[item.bean.type] or "SpringToolsAccent"
+  local sel = selected and "SpringToolsSelected" or nil
+  local out = {
+    { pad, sel or "" },
+    { (icon and (icon .. " ") or ""), sel or icon_hl },
+    { item.bean.name, sel or "SpringToolsBeanName" },
+  }
   if item.bean.dependencies and #item.bean.dependencies > 0 then
-    label = label .. "  (" .. #item.bean.dependencies .. ")"
+    out[#out + 1] = { "  (" .. #item.bean.dependencies .. ")", sel or "SpringToolsDim" }
   end
-  return { { pad .. label, hl } }
+  return { { segments = out } }
 end
 
 function M:on_activate(idx)

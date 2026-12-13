@@ -167,6 +167,10 @@ function M:render_item(item, selected)
   local entry = item.entry
   local pfx = multi and "      " or "    "
   local label, hl
+  local icons = require("spring-tools.ui.icons")
+  local icon_key = entry.kind == "scheduled" and "scheduled"
+    or entry.kind == "messaging" and "messaging" or "listener"
+  local icon = icons.event_kinds[icon_key]
   if entry.kind == "scheduled" then
     label = entry.name .. "  " .. entry.schedule
     hl = "SpringToolsScheduled"
@@ -178,7 +182,11 @@ function M:render_item(item, selected)
     hl = "SpringToolsBeanMethod"
   end
   if selected then hl = "SpringToolsSelected" end
-  return { { pfx .. label, hl } }
+  return { { segments = {
+    { pfx, hl },
+    { (icon and (icon .. " ") or ""), hl },
+    { label, hl },
+  } } }
 end
 
 function M:on_activate(idx)

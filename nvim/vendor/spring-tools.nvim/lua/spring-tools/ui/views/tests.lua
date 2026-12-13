@@ -157,21 +157,33 @@ function M:render_item(item, selected)
   end
   if item.type == "class" then
     local cr = tests_mod.class_results and tests_mod.class_results[item.test.class]
-    local icon
+    local icon, icon_hl
     if cr then
       icon = cr.failed > 0 and "\u{2717}" or "\u{2713}"
+      icon_hl = cr.failed > 0 and "SpringToolsError" or "SpringToolsRunning"
     else
       icon = item.collapsed and "\u{25b8}" or "\u{25be}"
+      icon_hl = "SpringToolsTestClass"
     end
     local pfx = multi and "    " or "  "
-    local hl = selected and "SpringToolsSelected" or "SpringToolsTestClass"
-    return { { pfx .. icon .. " " .. item.label, hl } }
+    local sel = selected and "SpringToolsSelected" or nil
+    return { { segments = {
+      { pfx, sel or "" },
+      { icon .. " ", sel or icon_hl },
+      { item.label, sel or "SpringToolsTestClass" },
+    } } }
   end
   local pfx = multi and "        " or "      "
-  local hl = selected and "SpringToolsSelected" or "SpringToolsTestMethod"
+  local sel = selected and "SpringToolsSelected" or nil
   local mr = tests_mod.method_results
-  local status_icon = (mr and mr[item.test.class] and mr[item.test.class][item.method.name]) and (mr[item.test.class][item.method.name] == "failed" and "\u{2717}" or "\u{2713}") or "\u{22a1}"
-  return { { pfx .. status_icon .. " " .. item.label, hl } }
+  local mres = mr and mr[item.test.class] and mr[item.test.class][item.method.name]
+  local status_icon = mres and (mres == "failed" and "\u{2717}" or "\u{2713}") or "\u{22a1}"
+  local status_hl = mres and (mres == "failed" and "SpringToolsError" or "SpringToolsRunning") or "SpringToolsDim"
+  return { { segments = {
+    { pfx, sel or "" },
+    { status_icon .. " ", sel or status_hl },
+    { item.label, sel or "SpringToolsTestMethod" },
+  } } }
 end
 
 function M:run_test(cmd, cwd)

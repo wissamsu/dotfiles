@@ -79,6 +79,7 @@ function M.render_tabs()
     if M.views[name] then
       local key = km[M.tab_keymap_names[name] or ""]
       tabs[#tabs + 1] = {
+        name = name,
         num = (key and #key == 1) and key or tostring(i),
         label = M.tab_short_labels[name] or M.tab_labels[name] or name,
         active = name == M.view,

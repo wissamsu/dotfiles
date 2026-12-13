@@ -104,18 +104,35 @@ function M:render_item(item, selected)
     return { { pad .. "  " .. icon .. " " .. item.label, selected and "SpringToolsSelected" or "SpringToolsSectionHeader" } }
   end
   local e = item.entry
-  local label
+  local icons = require("spring-tools.ui.icons")
+  local sel = selected and "SpringToolsSelected" or nil
+  local function seg(text, h) return { text, sel or h or "" } end
   if item.type == "entity_item" then
-    label = pad .. "    " .. e.name .. (e.table and ("  [" .. e.table .. "]") or "") .. (e.id_field and ("  id=" .. e.id_field) or "")
-    hl = hl or "SpringToolsBeanName"
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.entity .. " ", "SpringToolsAccent"),
+      seg(e.name, "SpringToolsBeanName"),
+    }
+    if e.table then out[#out + 1] = seg("  [" .. e.table .. "]", "SpringToolsDim") end
+    if e.id_field then out[#out + 1] = seg("  id=" .. e.id_field, "SpringToolsDim") end
+    return { { segments = out } }
   elseif item.type == "repo_item" then
-    label = pad .. "    " .. e.name .. (e.entity and ("  -> " .. e.entity) or "")
-    hl = hl or "SpringToolsDim"
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.repo .. " ", "SpringToolsDim"),
+      seg(e.name, "SpringToolsBeanName"),
+    }
+    if e.entity then out[#out + 1] = seg("  -> " .. e.entity, "SpringToolsDim") end
+    return { { segments = out } }
   else
-    label = pad .. "    [" .. e.kind .. "] " .. e.name .. (e.version and ("  v" .. e.version) or "")
-    hl = hl or "SpringToolsDim"
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.migration .. " ", "SpringToolsDim"),
+      seg("[" .. e.kind .. "] " .. e.name, "SpringToolsDim"),
+    }
+    if e.version then out[#out + 1] = seg("  v" .. e.version, "SpringToolsDim") end
+    return { { segments = out } }
   end
-  return { { label, hl or "" } }
 end
 
 function M:on_activate(idx)
