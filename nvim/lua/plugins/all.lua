@@ -59,7 +59,6 @@ return {
   },
   {
     "nvim-mini/mini.nvim",
-    event = { "BufReadPost", "BufNewFile" },
     keys = {
       {
         "<C-n>",
@@ -1449,6 +1448,16 @@ return {
     config = function(_, opts)
       require('blink.cmp').setup(opts)
 
+      local function set_max_items(args)
+        require('blink.cmp.config').completion.list.max_items =
+            vim.bo[args.buf].filetype == 'java' and 100 or 300
+      end
+      vim.api.nvim_create_autocmd({ 'InsertEnter', 'FileType' }, {
+        group = vim.api.nvim_create_augroup('BlinkMaxItemsByFiletype', { clear = true }),
+        callback = set_max_items,
+      })
+      set_max_items({ buf = vim.api.nvim_get_current_buf() })
+
       local function hl()
         local set = vim.api.nvim_set_hl
         set(0, 'BlinkCmpMenu', { bg = '#303030', fg = '#d4d4d4' })
@@ -1499,7 +1508,7 @@ return {
         },
         title = 'Find Files',
         max_results = 100,
-        max_threads = 4,
+        max_threads = 2,
         lazy_sync = true,
 
         prompt = '🛸 ',
@@ -1886,10 +1895,6 @@ return {
     config = function()
       local java_adapter
       do
-        pcall(function()
-          local lazy_ok, lazy = pcall(require, "lazy")
-          if lazy_ok and lazy.load then lazy.load({ plugins = { "spring-tools.nvim" } }) end
-        end)
         local ok_st, st = pcall(require, "spring-tools.neotest")
         if ok_st and st and st.adapter then
           local ok_a, a = pcall(st.adapter, { jvm_args = { "-Dspring.config.additional-location=" } })
