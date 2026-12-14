@@ -6,6 +6,7 @@ vim.g.loaded_python3_provider = 0
 vim.g.loaded_perl_provider = 0
 vim.g.loaded_node_provider = 0
 vim.g.loaded_shada_plugin = 1
+vim.g.omni_sql_no_default_maps = 1
 vim.o.shadafile = "NONE"
 
 vim.g.did_load_filetypes = 1

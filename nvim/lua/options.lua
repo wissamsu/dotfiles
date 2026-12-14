@@ -956,10 +956,12 @@ local function load_deferred()
           break
         end
       end
-      local target = bufs[idx - 1] or bufs[idx + 1]
+      if idx then
+        local target = bufs[idx - 1] or bufs[idx + 1]
 
-      for _, win in ipairs(vim.fn.win_findbuf(cur)) do
-        vim.api.nvim_win_set_buf(win, target)
+        for _, win in ipairs(vim.fn.win_findbuf(cur)) do
+          vim.api.nvim_win_set_buf(win, target)
+        end
       end
     end
 

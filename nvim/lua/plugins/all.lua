@@ -5,6 +5,27 @@ local kotlin_prefetch_cache = {}
 local sql_ft = { sql = true, mysql = true, plsql = true }
 local sql_source_priority = { dadbod = 1, lsp = 2, path = 3, buffer = 4, snippets = 5 }
 return {
+  -- lazy.nvim
+  {
+    "wissamsu/sqlleet",
+    lazy = true,
+    cmd = {
+      "SQLLeet",
+      "SQLLeetList",
+      "SQLLeetRandom",
+      "SQLLeetNext",
+      "SQLLeetSync",
+      "SQLLeetRun",
+      "SQLLeetSubmit",
+    },
+    keys = {
+      { "<leader>sq", function() require("sqlleet").list() end,   desc = "SQLLeet: problem list" },
+      { "<leader>sQ", function() require("sqlleet").random() end, desc = "SQLLeet: random problem" },
+    },
+    config = function()
+      require("sqlleet").setup()
+    end,
+  },
   {
     "linrongbin16/gitlinker.nvim",
     cmd = "GitLink",
@@ -1055,7 +1076,8 @@ return {
     opts = {
       enabled = function()
         local ft = vim.bo.filetype
-        return not ft:match('^fff') and ft ~= 'TelescopePrompt' and vim.bo.buftype ~= 'prompt'
+        return not ft:match('^fff') and not ft:match('^sqlleet') and ft ~= 'TelescopePrompt' and
+            vim.bo.buftype ~= 'prompt'
       end,
       keymap = {
         preset      = 'default',
@@ -1855,14 +1877,14 @@ return {
     },
     cmd = { "Neotest" },
     keys = {
-      { "<leader>tr", function() require("neotest").run.run() end,                     desc = "Test: run nearest" },
-      { "<leader>tf", function() require("neotest").run.run(vim.fn.expand("%")) end,   desc = "Test: file" },
-      { "<leader>tl", function() require("neotest").run.run_last() end,                desc = "Test: last" },
-      { "<leader>td", function() require("neotest").run.run({ strategy = "dap" }) end, desc = "Test: debug nearest" },
+      { "<leader>tr", function() require("neotest").run.run() end,                        desc = "Test: run nearest" },
+      { "<leader>tf", function() require("neotest").run.run(vim.fn.expand("%")) end,      desc = "Test: file" },
+      { "<leader>tl", function() require("neotest").run.run_last() end,                   desc = "Test: last" },
+      { "<leader>td", function() require("neotest").run.run({ strategy = "dap" }) end,    desc = "Test: debug nearest" },
       { "<leader>ts", function() require("neotest").summary.toggle({ enter = true }) end, desc = "Test: summary" },
-      { "<leader>to", function() require("neotest").output.open({ enter = true }) end, desc = "Test: output" },
-      { "<leader>tO", function() require("neotest").output_panel.toggle() end,         desc = "Test: output panel" },
-      { "<leader>tx", function() require("neotest").run.stop() end,                    desc = "Test: stop" },
+      { "<leader>to", function() require("neotest").output.open({ enter = true }) end,    desc = "Test: output" },
+      { "<leader>tO", function() require("neotest").output_panel.toggle() end,            desc = "Test: output panel" },
+      { "<leader>tx", function() require("neotest").run.stop() end,                       desc = "Test: stop" },
     },
     config = function()
       local java_adapter
