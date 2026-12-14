@@ -1,4 +1,5 @@
 local beans_mod = require("spring-tools.beans")
+local persistence_mod = require("spring-tools.persistence")
 local project = require("spring-tools.project")
 local sidebar = require("spring-tools.ui.sidebar")
 local sections = require("spring-tools.ui.sections").new("beans")
@@ -14,18 +15,53 @@ local function scan_dir()
   return proj and proj.root or vim.fn.getcwd()
 end
 
-local type_order = { "controllers", "services", "repositories", "components", "configurations", "beans" }
+local type_order = { "controllers", "services", "entities", "repositories", "components", "configurations", "beans" }
 local type_labels = {
-  controllers = "Controllers", services = "Services", repositories = "Repositories",
+  controllers = "Controllers", services = "Services", entities = "Entities", repositories = "Repositories",
   components = "Components", configurations = "Configurations", beans = "Beans",
 }
 
-local function build_bean_items_from(grouped, section_prefix, base_indent)
+-- Persistence (entities / Spring-Data repositories) lives here, in the
+-- Beans tab, instead of the Data tab (which now only lists migrations).
+-- persistence_data = { entities = {...}, repositories = {...} } or nil.
+-- Spring-Data repository interfaces usually carry no @Repository, so they
+-- never show up as beans; merge them into the Repositories section,
+-- skipping any already present as a bean (same name).
+local function persistence_repos(grouped, persistence_data)
+  local out, seen = {}, {}
+  for _, bean in ipairs(grouped.repositories or {}) do seen[bean.name] = true end
+  for _, r in ipairs((persistence_data or {}).repositories or {}) do
+    if not seen[r.name] then
+      seen[r.name] = true
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
+
+local function persistence_count(grouped, persistence_data)
+  if not persistence_data then return 0 end
+  return #(persistence_data.entities or {}) + #persistence_repos(grouped, persistence_data)
+end
+M._persistence_count_of = persistence_count
+
+local function build_bean_items_from(grouped, section_prefix, base_indent, persistence_data)
   grouped = grouped or {}
   local items = {}
   for _, t in ipairs(type_order) do
     local sub = {}
-    if t == "configurations" then
+    if t == "entities" then
+      for _, e in ipairs((persistence_data or {}).entities or {}) do
+        table.insert(sub, { type = "entity_item", entry = e, bean = { name = e.name, type = "entities", file = e.file, line = e.line }, _indent = base_indent })
+      end
+    elseif t == "repositories" then
+      for _, bean in ipairs(grouped[t] or {}) do
+        table.insert(sub, { type = "bean", bean = bean, _indent = base_indent })
+      end
+      for _, r in ipairs(persistence_repos(grouped, persistence_data)) do
+        table.insert(sub, { type = "bean", bean = { name = r.name, type = "repositories", file = r.file, line = r.line, entity = r.entity }, persistence_entry = r, _indent = base_indent })
+      end
+    elseif t == "configurations" then
       for _, bean in ipairs(grouped[t] or {}) do
         table.insert(sub, { type = "bean", bean = bean, _indent = base_indent })
         for _, b in ipairs(grouped.beans or {}) do
@@ -57,10 +93,15 @@ local function build_bean_items_from(grouped, section_prefix, base_indent)
   return items
 end
 
-local function scan_project(proj, is_virtual)
-  if is_virtual then return {} end
+local function scan_project(proj, is_virtual, force)
+  if is_virtual then return {}, nil end
   beans_mod.build_index(proj.root)
-  return beans_mod.group_by_type()
+  local grouped = beans_mod.group_by_type()
+  persistence_mod.build_index(proj.root, force)
+  local pdata = { entities = persistence_mod.entities, repositories = persistence_mod.repositories }
+  for _, e in ipairs(pdata.entities) do e.project_root = proj.root end
+  for _, r in ipairs(pdata.repositories) do r.project_root = proj.root end
+  return grouped, pdata
 end
 
 function M.header()
@@ -70,17 +111,18 @@ function M.header()
       for _, t in ipairs(type_order) do
         count = count + #(data.grouped[t] or {})
       end
+      count = count + (data.persistence_count or 0)
     end
   elseif not project.get_active_project() then
     beans_mod.beans = {}
     return { { "Spring Beans (0)", "SpringToolsHeader" } }
   else
-    count = beans_mod.beans and #beans_mod.beans or 0
+    count = (beans_mod.beans and #beans_mod.beans or 0) + (M._persistence_count or 0)
   end
   return { { "Spring Beans (" .. count .. ")", "SpringToolsHeader" } }
 end
 
-function M:load_items()
+function M:load_items(force)
   local multi = project.is_multi_project()
 
   if not multi then
@@ -99,8 +141,13 @@ function M:load_items()
     end
     M._indexed = nil
     local grouped = beans_mod.group_by_type()
+    persistence_mod.build_index(scan_dir(), force)
+    local pdata = { entities = persistence_mod.entities, repositories = persistence_mod.repositories }
+    for _, e in ipairs(pdata.entities) do e.project_root = scan_dir() end
+    for _, r in ipairs(pdata.repositories) do r.project_root = scan_dir() end
+    M._persistence_count = persistence_count(grouped, pdata)
     M.items = {}
-    local items = build_bean_items_from(grouped)
+    local items = build_bean_items_from(grouped, nil, nil, pdata)
     for _, item in ipairs(items) do
       table.insert(M.items, item)
     end
@@ -114,8 +161,8 @@ function M:load_items()
       for _, proj in ipairs(proj_list) do
         local data = M._project_data[proj.root]
         if not data then
-          local grouped = scan_project(proj, proj.is_virtual)
-          M._project_data[proj.root] = { name = proj.name, grouped = grouped, bean_count = proj.is_virtual and 0 or #beans_mod.beans }
+          local grouped, pdata = scan_project(proj, proj.is_virtual, force)
+          M._project_data[proj.root] = { name = proj.name, grouped = grouped, persistence = pdata, persistence_count = persistence_count(grouped, pdata), bean_count = proj.is_virtual and 0 or #beans_mod.beans }
           data = M._project_data[proj.root]
         end
         local sk = "proj:" .. proj.root
@@ -123,7 +170,7 @@ function M:load_items()
         local is_collapsed = sections:is_collapsed(sk)
         M.items[#M.items + 1] = { type = "project_header", label = data.name, project_root = proj.root, section_key = sk, collapsed = is_collapsed, _indent = indent }
         if not is_collapsed then
-          local items = build_bean_items_from(data.grouped, "beans:" .. proj.root .. ":", 1)
+          local items = build_bean_items_from(data.grouped, "beans:" .. proj.root .. ":", 1, data.persistence)
           for _, item in ipairs(items) do
             table.insert(M.items, item)
           end
@@ -137,8 +184,8 @@ function M:load_items()
     -- Pre-scan all projects
     for _, proj in ipairs(projs) do
       if not M._project_data[proj.root] then
-        local grouped = scan_project(proj, proj.is_virtual)
-        M._project_data[proj.root] = { name = proj.name, grouped = grouped, bean_count = proj.is_virtual and 0 or #beans_mod.beans }
+        local grouped, pdata = scan_project(proj, proj.is_virtual, force)
+        M._project_data[proj.root] = { name = proj.name, grouped = grouped, persistence = pdata, persistence_count = persistence_count(grouped, pdata), bean_count = proj.is_virtual and 0 or #beans_mod.beans }
       end
     end
 
@@ -172,6 +219,20 @@ function M:render_item(item, selected)
     local hl = selected and "SpringToolsSelected" or "SpringToolsBeanMethod"
     return { { pad .. "@" .. item.bean.name .. "()", hl } }
   end
+  if item.type == "entity_item" then
+    local e = item.entry
+    local pad = item._indent and string.rep("  ", item._indent + 3) or "      "
+    local icons = require("spring-tools.ui.icons")
+    local sel = selected and "SpringToolsSelected" or nil
+    local out = {
+      { pad, sel or "" },
+      { icons.data_kinds.entity .. " ", sel or "SpringToolsAccent" },
+      { e.name, sel or "SpringToolsBeanName" },
+    }
+    if e.table then out[#out + 1] = { "  [" .. e.table .. "]", sel or "SpringToolsDim" } end
+    if e.id_field then out[#out + 1] = { "  id=" .. e.id_field, sel or "SpringToolsDim" } end
+    return { { segments = out } }
+  end
   local pad = item._indent and string.rep("  ", item._indent + 3) or "      "
   local icons = require("spring-tools.ui.icons")
   local icon = icons.bean_types[item.bean.type]
@@ -184,6 +245,9 @@ function M:render_item(item, selected)
   }
   if item.bean.dependencies and #item.bean.dependencies > 0 then
     out[#out + 1] = { "  (" .. #item.bean.dependencies .. ")", sel or "SpringToolsDim" }
+  end
+  if item.bean.entity then
+    out[#out + 1] = { "  -> " .. item.bean.entity, sel or "SpringToolsDim" }
   end
   return { { segments = out } }
 end
@@ -199,6 +263,25 @@ function M:on_activate(idx)
   if item.type == "header" then
     sections:toggle(item.section_key)
     sidebar.refresh()
+    return
+  end
+  if item.type == "entity_item" then
+    -- Same trace float the Data tab used for entities.
+    local e = item.entry
+    local ui = require("spring-tools.ui")
+    local lines = persistence_mod.trace(e.name, { root = e.project_root })
+    local buf, win = ui.create_float_win({ width = 100, height = math.min(#lines + 4, 40), title = " " .. e.name .. " " })
+    ui.set_lines(buf, lines)
+    persistence_mod.apply_trace_highlights(buf, lines)
+    local close_float = function()
+      if vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
+      if vim.api.nvim_buf_is_valid(buf) then pcall(vim.api.nvim_buf_delete, buf, { force = true }) end
+    end
+    vim.keymap.set("n", "q", close_float, { buffer = buf, silent = true, nowait = true })
+    vim.keymap.set("n", "<CR>", function()
+      close_float()
+      sidebar.open_in_main(e.file, e.line)
+    end, { buffer = buf, silent = true, nowait = true })
     return
   end
   local bean = item.bean

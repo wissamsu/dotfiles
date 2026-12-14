@@ -252,10 +252,10 @@ function M.schedule_refresh(delay)
   end, delay or 200)
 end
 
-function M.refresh()
+function M.refresh(force)
   if not win_is_valid() then return end
   local view = M.get_view()
-  if view and view.load_items then view:load_items() end
+  if view and view.load_items then view:load_items(force) end
   M.items = (view and view.items) or {}
   for i, item in ipairs(M.items) do
     if item.is_active then M.selected = i; break end
@@ -400,7 +400,7 @@ function M.setup_keymaps()
   end
   bmap(km.activate, [[:lua require('spring-tools.ui.sidebar').activate()<CR>]])
   bmap(km.close, [[:lua require('spring-tools.ui.sidebar').close()<CR>]])
-  bmap(km.refresh, [[:lua require('spring-tools.ui.sidebar').refresh()<CR>]])
+  bmap(km.refresh, [[:lua require('spring-tools.ui.sidebar').refresh(true)<CR>]])
   bmap(km.remove, [[:lua require('spring-tools.ui.sidebar').remove_item()<CR>]])
   bmap(km.switch_dashboard, [[:lua require('spring-tools.ui.sidebar').switch_view('dashboard')<CR>]])
   bmap(km.switch_beans, [[:lua require('spring-tools.ui.sidebar').switch_view('beans')<CR>]])

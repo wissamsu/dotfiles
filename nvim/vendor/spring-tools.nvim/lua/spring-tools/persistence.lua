@@ -193,9 +193,40 @@ local function find_migrations(root)
   return out
 end
 
-local function scan_root(root)
+-- Per-root scan cache. Rescanning every file on each sidebar refresh made
+-- expanding a fold in the Beans tab take ~seconds on large trees (the
+-- glob + readfile walk dominates). Cache hits are validated by mtime over
+-- the previously scanned files only (no glob), like the bean/endpoint
+-- indexes; BufWritePost below drops entries for the written file's root.
+-- Tradeoff (same as those indexes): a brand-new file created outside
+-- Neovim is picked up on the next write/restart, not by mtime alone.
+local root_cache = {}
+
+local function sig_of(files)
+  local sig = {}
+  for _, f in ipairs(files) do sig[#sig + 1] = { file = f, mtime = vim.fn.getftime(f) } end
+  return sig
+end
+
+local function sig_valid(sig)
+  for _, e in ipairs(sig or {}) do
+    if utils.file_modified_since(e.file, e.mtime) then return false end
+  end
+  return true
+end
+
+function M.invalidate_cache(root)
+  if root then root_cache[root] = nil else root_cache = {} end
+end
+
+local function scan_root(root, force)
+  local cached = not force and root_cache[root] or nil
+  if cached and sig_valid(cached.files) and sig_valid(cached.migration_files) then
+    return cached.result
+  end
   local entities, repositories = {}, {}
-  for _, file in ipairs(utils.find_java_files(root)) do
+  local files = utils.find_java_files(root)
+  for _, file in ipairs(files) do
     local ok, lines = pcall(vim.fn.readfile, file)
     if ok and lines then
       local ents, repos = scan_file(file, lines)
@@ -205,17 +236,38 @@ local function scan_root(root)
   end
   table.sort(entities, function(a, b) return a.name < b.name end)
   table.sort(repositories, function(a, b) return a.name < b.name end)
-  return { entities = entities, repositories = repositories, migrations = find_migrations(root) }
+  local migrations = find_migrations(root)
+  local result = { entities = entities, repositories = repositories, migrations = migrations }
+  local migration_files = {}
+  for _, m in ipairs(migrations) do migration_files[#migration_files + 1] = m.file end
+  root_cache[root] = { files = sig_of(files), migration_files = sig_of(migration_files), result = result }
+  return result
 end
 
-function M.build_index(root)
+function M.build_index(root, force)
   root = root or utils.find_project_root(vim.fn.getcwd())
   M.entities, M.repositories, M.migrations = {}, {}, {}
   if not root then return M end
-  local scanned = scan_root(root)
+  local scanned = scan_root(root, force)
   M.entities, M.repositories, M.migrations = scanned.entities, scanned.repositories, scanned.migrations
   return M
 end
+
+-- Invalidate on write so the auto-refresh after a save rescans (once),
+-- while pure UI operations (fold toggles, tab switches) hit the cache.
+pcall(function()
+  local grp = vim.api.nvim_create_augroup("SpringToolsPersistenceCache", { clear = true })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = grp,
+    pattern = { "*.java", "*.kt", "*.kts", "*.sql", "*.xml", "*.yaml", "*.yml" },
+    callback = function(args)
+      local file = args and args.file or vim.fn.expand("<afile>:p")
+      for cached_root in pairs(root_cache) do
+        if file:sub(1, #cached_root) == cached_root then root_cache[cached_root] = nil end
+      end
+    end,
+  })
+end)
 
 local function owner_for(file, roots)
   local best = nil
@@ -249,7 +301,7 @@ end
 --- each entry is attributed to its longest matching project root) and
 --- annotated with project_root/project_name. Returns per-project groups:
 --- { [root] = { root=, name=, entities=, repositories=, migrations= } }.
-function M.build_workspace_index(roots)
+function M.build_workspace_index(roots, force)
   roots = roots or M.workspace_roots()
   M.entities, M.repositories, M.migrations = {}, {}, {}
   local groups, seen = {}, {}
@@ -258,7 +310,7 @@ function M.build_workspace_index(roots)
   end
   local lists = { entities = M.entities, repositories = M.repositories, migrations = M.migrations }
   for _, info in ipairs(roots) do
-    local scanned = scan_root(info.root)
+    local scanned = scan_root(info.root, force)
     for kind, list in pairs(lists) do
       for _, e in ipairs(scanned[kind]) do
         local key = kind .. "|" .. e.file .. "|" .. tostring(e.line) .. "|" .. tostring(e.name)
