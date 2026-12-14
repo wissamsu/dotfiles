@@ -45,6 +45,9 @@ M.data_kinds = {
   entity = "\u{f1c0}",
   repo = "\u{f0c8}",
   migration = "\u{f15c}",
+  kafka_topic = "\u{f086}",
+  kafka_broker = "\u{f233}",
+  websocket = "\u{f1e6}",
 }
 
 M.misc = {

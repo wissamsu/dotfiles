@@ -632,5 +632,138 @@ if ok_dbg then
   check("debug jdwp flags", dbg.jdwp_agent({ port = 5005 }):find("address=%*:5005") ~= nil, dbg.jdwp_agent({ port = 5005 }))
 end
 
+-- Messaging (Data tab): compose broker + topic/ws scan + live tail builders
+local ok_msg, messaging = pcall(require, "spring-tools.messaging")
+check("messaging loads", ok_msg)
+if ok_msg then
+  local tmp = vim.fn.tempname()
+  local src = tmp .. "/src/main/java/com/example/ws"
+  vim.fn.mkdir(src, "p")
+  vim.fn.mkdir(tmp .. "/src/main/resources", "p")
+  vim.fn.writefile({ "<project></project>" }, tmp .. "/pom.xml")
+  vim.fn.writefile({ "server:", "  port: 8081", "spring:", "  kafka:", "    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}" },
+    tmp .. "/src/main/resources/application.yaml")
+  vim.fn.writefile({
+    "services:", "  kafka:", "    image: apache/kafka:latest", "    ports:", "      - 29092:29092",
+    "    environment:", "      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092",
+    "      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092",
+    "  app:", "    environment:", "      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092",
+  }, tmp .. "/compose.yaml")
+  vim.fn.writefile({
+    "package com.example;", "import org.apache.kafka.clients.admin.NewTopic;",
+    "public class Cfg { String ORDERS = \"orders\";",
+    "  NewTopic a() { return new NewTopic(\"userTopic\", 3, (short) 1); }",
+    "  NewTopic b() { return new NewTopic(ORDERS, 1, (short) 1); } }",
+  }, tmp .. "/src/main/java/com/example/Cfg.java")
+  vim.fn.writefile({
+    "package com.example;",
+    "public class L {",
+    "  @KafkaListener(topics = {\"orders\", \"payments\"}) void onMsg(String m) {}",
+    "  @KafkaListener(topicPattern = \"audit-.*\") void onAudit(String m) {}",
+    "  void send() { kafkaTemplate.send(\"userTopic\", \"hi\"); } }",
+  }, tmp .. "/src/main/java/com/example/L.java")
+  vim.fn.writefile({
+    "package com.example.ws;",
+    "public class WsCfg {",
+    "  void reg() { r.addHandler(h, \"/ws\").withSockJS(); }",
+    "  void broker() { r.enableSimpleBroker(\"/topic\", \"/queue\"); r.setApplicationDestinationPrefixes(\"/app\"); } }",
+  }, src .. "/WsCfg.java")
+  vim.fn.writefile({
+    "package com.example.ws;",
+    "public class Chat {",
+    "  @MessageMapping(\"/chat\") @SendTo(\"/topic/chat\") String chat(String m) { return m; }",
+    "  void n() { t.convertAndSend(\"/topic/alerts\", \"x\"); } }",
+  }, src .. "/Chat.java")
+
+  local mdata = messaging.scan_root(tmp, true)
+  check("messaging broker from compose", mdata.broker ~= nil and mdata.broker.bootstrap == "localhost:29092" and mdata.broker.container_port == 9092, vim.inspect(mdata.broker))
+  local byname = {}
+  for _, t in ipairs(mdata.topics) do byname[t.name] = t end
+  local function has_kind(n, k) return byname[n] ~= nil and vim.tbl_contains(byname[n].kinds, k) end
+  check("messaging topic userTopic declared+producer", has_kind("userTopic", "declared") and has_kind("userTopic", "producer"), vim.inspect(byname["userTopic"]))
+  check("messaging topic orders const+listener", has_kind("orders", "declared") and has_kind("orders", "listener"), vim.inspect(byname["orders"]))
+  check("messaging topic payments listener", has_kind("payments", "listener"), "")
+  check("messaging topic pattern", has_kind("audit-.*", "pattern"), "")
+  local wsby = {}
+  for _, e in ipairs(mdata.websockets) do wsby[e.kind .. "|" .. tostring(e.path)] = e end
+  check("messaging ws handler url", wsby["handler|/ws"] ~= nil and wsby["handler|/ws"].url == "ws://localhost:8081/ws/websocket", vim.inspect(wsby["handler|/ws"]))
+  check("messaging ws stomp mapping dest", wsby["message-mapping|/chat"] ~= nil and wsby["message-mapping|/chat"].destination == "/app/chat", vim.inspect(wsby["message-mapping|/chat"]))
+  check("messaging ws send destination", wsby["send-destination|/topic/alerts"] ~= nil, "")
+
+  local plan = messaging.kafka_tail_plan(byname["userTopic"], mdata.broker, { container = "x-kafka-1", from_beginning = true, max_messages = 5 })
+  local cs = plan and table.concat(plan.cmd, " ") or ""
+  check("messaging kafka tail argv", cs:find("kafka%-console%-consumer.sh") ~= nil and cs:find("%-%-bootstrap%-server localhost:9092") ~= nil and cs:find("%-%-topic userTopic") ~= nil, cs)
+  -- Per-partition mode (no consumer group): wrapper shells out per partition
+  local pplan = messaging.kafka_tail_plan(byname["userTopic"], mdata.broker, { container = "x-kafka-1", partitions = 3, from_beginning = true, max_messages = 5 })
+  local ps = pplan and table.concat(pplan.cmd, " ") or ""
+  check("messaging kafka tail per-partition wrapper", ps:find("sh %-c") ~= nil and ps:find("%-%-partition' '2'") ~= nil and ps:find("%-%-offset' 'earliest'") ~= nil and ps:find("%-%-timeout%-ms' '5000'") ~= nil, ps)
+  -- Produce plan: stdin line + key parsing only when a key is given
+  local prod = messaging.kafka_produce_plan(byname["userTopic"], mdata.broker, { container = "x-kafka-1", key = "k1", value = "v1" })
+  local prod_cs = prod and table.concat(prod.cmd, " ") or ""
+  check("messaging produce plan with key", prod ~= nil and prod.stdin:gsub("\n", "") == "k1:v1" and prod_cs:find("docker exec %-i x%-kafka%-1") ~= nil and prod_cs:find("kafka%-console%-producer.sh") ~= nil and prod_cs:find("parse%.key=true") ~= nil, prod_cs .. " stdin=" .. tostring(prod and prod.stdin))
+  local prod2 = messaging.kafka_produce_plan(byname["userTopic"], mdata.broker, { container = "x-kafka-1", value = "plain" })
+  check("messaging produce plan without key", prod2 ~= nil and prod2.stdin:gsub("\n", "") == "plain" and table.concat(prod2.cmd, " "):find("parse%.key") == nil, prod2 and table.concat(prod2.cmd, " "))
+  local lplan = messaging.kafka_list_plan(mdata.broker)
+  check("messaging kafka list plan w/o docker falls back or errors cleanly", lplan == nil or table.concat(lplan.cmd, " "):find("kafka%-topics") ~= nil, "")
+
+  -- Container resolution must prefer the broker over kafka-ui (both match
+  -- "kafka"); regression: tail once exec'd into samaritan-kafka-ui-1.
+  do
+    local fakebin = tmp .. "/fakebin"
+    vim.fn.mkdir(fakebin, "p")
+    vim.fn.writefile({
+      "#!/bin/sh",
+      "if [ \"$1\" = \"ps\" ]; then",
+      "  printf 'samaritan-kafka-ui-1\\tprovectuslabs/kafka-ui:latest\\n'",
+      "  printf 'samaritan-kafka-1\\tapache/kafka:latest\\n'",
+      "  exit 0; fi",
+      "exit 0",
+    }, fakebin .. "/docker")
+    vim.fn.system({ "chmod", "+x", fakebin .. "/docker" })
+    local oldpath = vim.env.PATH
+    vim.env.PATH = fakebin .. ":" .. oldpath
+    local found = messaging.find_kafka_container(mdata.broker)
+    local ui_brokers = messaging.brokers_from_compose(tmp .. "/compose.yaml")
+    vim.env.PATH = oldpath
+    check("messaging container is broker not kafka-ui", found == "samaritan-kafka-1", found)
+    check("messaging kafka-ui not a broker candidate", #ui_brokers == 1 and ui_brokers[1].service == "kafka", #ui_brokers)
+  end
+
+  -- Live WebSocket echo through the embedded python helper
+  local srv_py = tmp .. "/echo.py"
+  vim.fn.writefile({
+    "import socket, hashlib, base64, struct, sys",
+    "s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1',18766)); s.listen(1)",
+    "open(sys.argv[1],'w').write('r')",
+    "c,_=s.accept(); d=b''",
+    "while b'\\r\\n\\r\\n' not in d: d+=c.recv(4096)",
+    "k=[l.split(':',1)[1].strip() for l in d.decode().splitlines() if l.lower().startswith('sec-websocket-key')][0]",
+    "a=base64.b64encode(hashlib.sha1((k+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()",
+    "c.sendall(('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: '+a+'\\r\\n\\r\\n').encode())",
+    "def rd(n):",
+    " b=b''",
+    " while len(b)<n: b+=c.recv(n-len(b))",
+    " return b",
+    "h=rd(2); ln=h[1]&0x7f",
+    "m=rd(4); p=bytes(x^m[i%4] for i,x in enumerate(rd(ln)))",
+    "msg=b'echo:'+p; c.sendall(bytes([0x81,len(msg)])+msg); c.close()",
+  }, srv_py)
+  local ready_f = tmp .. "/ready"
+  local srv = vim.fn.jobstart({ "python3", srv_py, ready_f })
+  vim.wait(3000, function() return vim.fn.filereadable(ready_f) == 1 end)
+  local wplan = messaging.websocket_plan({ url = "ws://127.0.0.1:18766/echo" }, { send = "hello-ws", max_messages = 1 })
+  local chunks, done = {}, false
+  if wplan then
+    vim.fn.jobstart(wplan.cmd, {
+      on_stdout = function(_, d) for _, l in ipairs(d or {}) do chunks[#chunks + 1] = l end end,
+      on_stderr = function(_, d) for _, l in ipairs(d or {}) do chunks[#chunks + 1] = l end end,
+      on_exit = function() done = true end,
+    })
+    vim.wait(8000, function() return done end)
+  end
+  check("messaging ws live echo", table.concat(chunks, "\n"):find("echo:hello%-ws") ~= nil, table.concat(chunks, ";"))
+  pcall(vim.fn.jobstop, srv)
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end
