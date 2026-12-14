@@ -1829,6 +1829,39 @@ local function jdtls_format_and_write(client, bufnr)
   end, bufnr)
 end
 
+local gjf_path = mason_bin .. 'google-java-format'
+
+local function gjf_format_and_write(client, bufnr)
+  if not vim.api.nvim_buf_is_valid(bufnr) then return end
+  if vim.fn.executable(gjf_path) == 0 then
+    jdtls_format_and_write(client, bufnr)
+    return
+  end
+
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local input = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), '\n') .. '\n'
+
+  vim.system({ gjf_path, '-', '--assume-filename', name }, { stdin = input, text = true }, function(res)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then return end
+      vim.api.nvim_buf_call(bufnr, function()
+        if res.code == 0 and res.stdout and res.stdout ~= '' then
+          local new_lines = vim.split(res.stdout:gsub('\n$', ''), '\n', { plain = true })
+          if not vim.deep_equal(new_lines, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) then
+            local view = vim.fn.winsaveview()
+            vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, new_lines)
+            vim.fn.winrestview(view)
+          end
+        end
+        if vim.bo[bufnr].modified then
+          vim.cmd('silent noautocmd write')
+        end
+      end)
+    end)
+  end)
+end
+
 local function organize_jdtls_imports_async(client, bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) or vim.b[bufnr].jdtls_organize_imports_pending then
     return
@@ -1840,7 +1873,7 @@ local function organize_jdtls_imports_async(client, bufnr)
   local function finish()
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.b[bufnr].jdtls_organize_imports_pending = false
-      vim.schedule(function() jdtls_format_and_write(client, bufnr) end)
+      vim.schedule(function() gjf_format_and_write(client, bufnr) end)
     end
   end
 
