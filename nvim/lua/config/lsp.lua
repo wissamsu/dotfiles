@@ -13,10 +13,11 @@ local by_ft = {
   ['yaml.github'] = { 'gh_actions' },
   groovy = { 'groovy' }, Jenkinsfile = { 'groovy' },
   graphql = { 'graphql' },
-  html = { 'html', 'angular' }, htmlangular = { 'angular' },
-  css = { 'css' }, scss = { 'css' }, less = { 'css' },
-  javascript = { 'typescript' }, javascriptreact = { 'typescript' },
-  typescript = { 'typescript', 'angular' }, typescriptreact = { 'typescript', 'angular' },
+  html = { 'html', 'angular', 'emmet', 'tailwind' }, htmlangular = { 'html', 'angular', 'emmet', 'tailwind' },
+  css = { 'css', 'emmet', 'tailwind' }, scss = { 'css', 'emmet', 'tailwind' }, less = { 'css', 'emmet', 'tailwind' },
+  javascript = { 'typescript', 'eslint', 'tailwind' }, javascriptreact = { 'typescript', 'eslint', 'emmet', 'tailwind' },
+  typescript = { 'typescript', 'angular', 'eslint', 'tailwind' }, typescriptreact = { 'typescript', 'angular', 'eslint', 'emmet', 'tailwind' },
+  vue = { 'typescript', 'eslint', 'emmet', 'tailwind' },
   proto = { 'buf' },
   cmake = { 'cmake' },
   dockerfile = { 'docker' },
@@ -46,6 +47,9 @@ local servers_by_module = {
   css = { 'cssls' },
   typescript = { 'ts_ls' },
   angular = { 'angularls' },
+  eslint = { 'eslint' },
+  emmet = { 'emmet' },
+  tailwind = { 'tailwind' },
   buf = { 'buf_ls' },
   cmake = { 'neocmakelsp' },
   docker = { 'dockerls', 'docker_compose_ls' },
@@ -97,6 +101,15 @@ vim.api.nvim_create_autocmd('FileType', {
 vim.filetype.add({
   pattern = {
     ['.*/nginx/.*%.conf'] = 'nginx',
+    -- Angular templates: only inside an Angular workspace, so plain .html
+    -- projects keep the html filetype (and treesitter/indent behaviour).
+    ['.*%.html'] = function(path)
+      local dir = vim.fs.dirname(path)
+      if #vim.fs.find('angular.json', { path = dir, upward = true }) > 0 then
+        return 'htmlangular'
+      end
+      return 'html'
+    end,
   },
 })
 

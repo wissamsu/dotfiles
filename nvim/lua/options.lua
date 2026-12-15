@@ -109,6 +109,79 @@ vim.api.nvim_create_autocmd("BufWritePre", {
     format_groovy(args.buf)
   end,
 })
+-- Web formatting via Prettier (no conform.nvim): prefer prettierd, which
+-- delegates to the project-local prettier (version + plugins); fall back to
+-- Mason's prettier, which still resolves the project .prettierrc by filepath.
+local mason_bin_dir = vim.fn.stdpath("data") .. "/mason/bin/"
+
+local function project_has_prettier(bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then return false end
+  local dir = vim.fs.dirname(name)
+  local pkg = vim.fs.find("package.json", { path = dir, upward = true })[1]
+  if not pkg then return false end
+  local root = vim.fs.dirname(pkg)
+  for _, entry in ipairs(vim.fn.readdir(root)) do
+    if entry:match("^%.prettierrc") or entry:match("^prettier%.config%.") then return true end
+  end
+  local f = io.open(pkg)
+  if not f then return false end
+  local text = f:read("*a")
+  f:close()
+  return text ~= nil and text:find('"prettier"%s*:', 1) ~= nil
+end
+
+local function format_web(bufnr)
+  if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+    return
+  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then return end
+
+  local cmd
+  local prettierd = mason_bin_dir .. "prettierd"
+  local prettier = mason_bin_dir .. "prettier"
+  if project_has_prettier(bufnr) and vim.fn.executable(prettierd) == 1 then
+    cmd = { prettierd, vim.fs.normalize(name) }
+  elseif vim.fn.executable(prettier) == 1 then
+    cmd = { prettier, "--stdin-filepath", vim.fs.normalize(name) }
+  else
+    return
+  end
+
+  local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
+  local ok, result = pcall(function()
+    return vim.system(cmd, { stdin = text, text = true }):wait(3000)
+  end)
+  if not ok or result.code ~= 0 or not result.stdout or result.stdout == "" then
+    return
+  end
+  if result.stdout == text then return end
+
+  local lines = vim.split(result.stdout, "\n", { plain = true })
+  if lines[#lines] == "" then table.remove(lines) end
+  vim.api.nvim_buf_call(bufnr, function()
+    local view = vim.fn.winsaveview()
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.fn.winrestview(view)
+  end)
+end
+
+_G.format_web_buffer = format_web
+
+vim.api.nvim_create_autocmd("BufWritePre", {
+  group = vim.api.nvim_create_augroup("WebFormatOnSave", { clear = true }),
+  pattern = {
+    "*.js", "*.mjs", "*.cjs", "*.jsx",
+    "*.ts", "*.tsx", "*.mts", "*.cts",
+    "*.html", "*.css", "*.scss", "*.less",
+    "*.json", "*.jsonc", "*.vue",
+  },
+  callback = function(args) format_web(args.buf) end,
+})
+
+vim.keymap.set("n", "<leader>fm", function() format_web(vim.api.nvim_get_current_buf()) end, { desc = "Format buffer (prettier)" })
+
 vim.keymap.set("n", "<CR>", function()
   local function plain_enter()
     vim.api.nvim_feedkeys(vim.keycode("<CR>"), "n", false)

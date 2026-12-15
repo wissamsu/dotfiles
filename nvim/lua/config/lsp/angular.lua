@@ -9,9 +9,11 @@ local function angular_cmd(dispatchers, config)
   }) do
     if vim.uv.fs_stat(p) then probes[#probes + 1] = p end
   end
-  local ng_probes = vim.tbl_map(function(p)
-    return p .. '/@angular/language-server/node_modules'
-  end, probes)
+  local ng_probes = {}
+  for _, p in ipairs(probes) do
+    local ng_probe = p .. '/@angular/language-server/node_modules'
+    if vim.uv.fs_stat(ng_probe) then ng_probes[#ng_probes + 1] = ng_probe end
+  end
 
   return vim.lsp.rpc.start({
     resolve_command('ngserver'), '--stdio',

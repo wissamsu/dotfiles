@@ -1688,6 +1688,25 @@ return {
     end,
   },
   {
+    "vuki656/package-info.nvim",
+    event = { "BufReadPre package.json" },
+    dependencies = { "MunifTanjim/nui.nvim" },
+    config = function()
+      require("package-info").setup({
+        autostart = true,
+        hide_up_to_date = false,
+        hide_unstable_versions = false,
+      })
+      vim.api.nvim_create_autocmd("BufReadPost", {
+        group = vim.api.nvim_create_augroup("PackageInfoAutoShow", { clear = true }),
+        pattern = "package.json",
+        callback = function()
+          pcall(function() require("package-info").show({ force = true }) end)
+        end,
+      })
+    end,
+  },
+  {
     'saecki/crates.nvim',
     event = { "BufRead Cargo.toml" },
     config = function()
@@ -1726,6 +1745,8 @@ return {
             require("config.dap.java-dap").launch()
           elseif vim.bo.filetype == "kotlin" then
             require("config.dap.kotlin-dap").launch()
+          elseif vim.bo.filetype:match("^(javascript|typescript)") then
+            require("config.dap.javascript-dap").launch()
           else
             dap.continue()
           end
@@ -1754,6 +1775,8 @@ return {
       if ok then jd.setup() end
       local okk, kd = pcall(require, "config.dap.kotlin-dap")
       if okk then kd.setup() end
+      local okj, jsd = pcall(require, "config.dap.javascript-dap")
+      if okj then pcall(jsd.setup) end
 
       dap.set_log_level("WARN")
 
@@ -1874,6 +1897,7 @@ return {
       "nvim-neotest/nvim-nio",
       "nvim-lua/plenary.nvim",
       { "rcasia/neotest-java", build = ":NeotestJava setup", },
+      "marilari88/neotest-vitest",
     },
     cmd = { "Neotest" },
     keys = {
@@ -1921,6 +1945,15 @@ return {
       local ok_spock, spock_adapter = pcall(require, "config.test.neotest-spock")
       if ok_spock then
         table.insert(adapters, spock_adapter)
+      end
+      local ok_vitest, vitest_adapter = pcall(function()
+        return require("neotest-vitest")({})
+      end)
+      if not ok_vitest then
+        ok_vitest, vitest_adapter = pcall(require, "neotest-vitest")
+      end
+      if ok_vitest and vitest_adapter then
+        table.insert(adapters, vitest_adapter)
       end
       require("neotest").setup({
         adapters = adapters,
@@ -1980,6 +2013,12 @@ return {
           "html-lsp",
           "actionlint",
           "css-lsp",
+          "emmet-language-server",
+          "eslint-lsp",
+          "js-debug-adapter",
+          "prettier",
+          "prettierd",
+          "tailwindcss-language-server",
           "typescript-language-server",
           "basedpyright",
           "bash-language-server",
