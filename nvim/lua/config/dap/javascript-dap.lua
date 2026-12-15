@@ -62,6 +62,8 @@ function M.setup()
     }
   end
   dap.adapters["pwa-chrome"] = dap.adapters["pwa-node"]
+  dap.adapters["chrome"] = dap.adapters["pwa-node"]
+  dap.adapters["node"] = dap.adapters["pwa-node"]
 
   dap.configurations.javascript = {}
   dap.configurations.javascriptreact = dap.configurations.javascript
