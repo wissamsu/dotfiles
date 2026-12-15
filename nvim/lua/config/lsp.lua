@@ -1880,6 +1880,11 @@ local function jdtls_format_and_write(client, bufnr)
         vim.api.nvim_buf_call(bufnr, function()
           local snap = snapshot_cursor_line(bufnr)
           local view = vim.fn.winsaveview()
+          -- Formatting edits rebuild folds re-applying 'foldlevel';
+          -- see gjf_format_and_write. Raise it (never lower it).
+          for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+            if vim.wo[win].foldlevel < 99 then vim.wo[win].foldlevel = 99 end
+          end
           vim.lsp.util.apply_text_edits(edits, bufnr, client.offset_encoding)
           vim.fn.winrestview(view)
           restore_cursor_by_content(snap)
@@ -1919,7 +1924,20 @@ local function gjf_format_and_write(client, bufnr)
             local map_row = rewrite_row_mapper(old_lines, new_lines)
             view.lnum = map_row(view.lnum)
             view.topline = map_row(view.topline)
-            vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, new_lines)
+            -- Whole-buffer rewrite makes Vim rebuild folds from scratch;
+            -- after treesitter reparses, the class fold comes back
+            -- closed on save. Apply only the changed region (common
+            -- prefix/suffix) so folds adjust incrementally instead.
+            local p, s = 0, 0
+            while p < #old_lines and p < #new_lines and old_lines[p + 1] == new_lines[p + 1] do p = p + 1 end
+            while s < (#old_lines - p) and s < (#new_lines - p)
+              and old_lines[#old_lines - s] == new_lines[#new_lines - s] do s = s + 1 end
+            local region = {}
+            for i = p + 1, #new_lines - s do region[#region + 1] = new_lines[i] end
+            for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+              if vim.wo[win].foldlevel < 99 then vim.wo[win].foldlevel = 99 end
+            end
+            vim.api.nvim_buf_set_lines(bufnr, p, #old_lines - s, false, region)
             vim.fn.winrestview(view)
           end
         end

@@ -120,7 +120,15 @@ vim.keymap.set("n", "<CR>", function()
   if vim.wo.foldmethod == "manual"
       and vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] then
     vim.wo.foldmethod = "expr"
-    vim.wo.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+    -- Java/Kotlin: keep the import-aware foldexpr (import refolding relies
+    -- on it); plain treesitter foldexpr would lose the import block fold.
+    if vim.bo.filetype == "java" and _G.java_import_fold then
+      vim.wo.foldexpr = "v:lua.java_import_fold(v:lnum)"
+    elseif vim.bo.filetype == "kotlin" and _G.kotlin_import_fold then
+      vim.wo.foldexpr = "v:lua.kotlin_import_fold(v:lnum)"
+    else
+      vim.wo.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+    end
     vim.wo.foldlevel = 99
   end
 
@@ -616,9 +624,13 @@ local function load_deferred()
           vim.cmd(('silent! %dfoldclose'):format(first))
         else
           -- Recompute folds first: after undo/redo the cached fold levels can
-          -- be stale for trailing imports, leaving nothing to close. zX
-          -- recomputes while keeping unrelated closed folds closed.
-          pcall(vim.cmd, 'silent! normal! zX')
+          -- be stale for trailing imports, leaving nothing to close.
+          -- Do NOT use zX here: it re-applies 'foldlevel' and discards
+          -- manually opened/closed folds, and a later whole-buffer rewrite
+          -- (gjf on save) then rebuilds folds with the class folded.
+          -- foldlevel() on a line forces foldexpr recompute up to it
+          -- without touching unrelated folds' open/closed state.
+          for _, lnum in ipairs(lines) do vim.fn.foldlevel(lnum) end
           -- expr folding: closing every import line covers both the Java
           -- single-block fold and Kotlin's per-line folds (extra calls inside
           -- an already-closed fold are no-ops)
