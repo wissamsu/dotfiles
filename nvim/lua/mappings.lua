@@ -375,3 +375,8 @@ vim.api.nvim_create_autocmd("FileType", {
     vim.keymap.set("n", "q", "<cmd>cclose<cr>", { buffer = event.buf, nowait = true, desc = "Close quickfix" })
   end,
 })
+local function clear_mc()
+  vim.api.nvim_buf_clear_namespace(0, vim.api.nvim_get_namespaces()['nvim.multicursor'], 0, -1)
+end
+
+vim.keymap.set('n', '<leader>mc', clear_mc, { desc = 'Clear multicursors' })
