@@ -1,0 +1,25 @@
+local _shared = require('config.lsp.shared')
+local resolve_command = _shared.resolve_command
+--xml_lsp
+-- vim.lsp.config('lemminx', {
+--   cmd = { resolve_command('lemminx') },
+--   filetypes = { 'xml', 'xsd', 'xsl', 'xslt', 'svg' },
+--   root_markers = { '.git' },
+--   settings = {
+--     xml = {
+--       format = {
+--         enabled = true,
+--         splitAttributes = 'preserve',
+--         maxLineWidth = 120,
+--       },
+--       validation = { enabled = true },
+--       fileAssociations = {
+--         {
+--           pattern = '**/kmodule.xml',
+--           systemId = vim.uri_from_fname(vim.fn.stdpath('config') .. '/schemas/kmodule.xsd'),
+--         },
+--       },
+--       server = { workDir = vim.fn.stdpath('cache') .. '/lemminx' },
+--     },
+--   },
+-- })
