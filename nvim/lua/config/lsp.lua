@@ -1792,6 +1792,66 @@ vim.lsp.config('jdtls', {
   },
 })
 
+local function snapshot_cursor_line(bufnr)
+  if vim.api.nvim_get_current_buf() ~= bufnr then return nil end
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  return {
+    buf = bufnr,
+    row = row,
+    col = col,
+    text = vim.api.nvim_get_current_line(),
+    topline = vim.fn.line('w0'),
+    count = vim.api.nvim_buf_line_count(bufnr),
+  }
+end
+
+local function restore_cursor_by_content(snap)
+  if not snap or vim.api.nvim_get_current_buf() ~= snap.buf then return end
+  local count = vim.api.nvim_buf_line_count(snap.buf)
+  if count == 0 then return end
+  local expected = math.max(1, math.min(snap.row + (count - snap.count), count))
+  local lo = math.max(1, math.min(expected, snap.row) - 50)
+  local hi = math.min(count, math.max(expected, snap.row) + 50)
+  local lines = vim.api.nvim_buf_get_lines(snap.buf, lo - 1, hi, false)
+  local best, best_dist
+  for i, l in ipairs(lines) do
+    if l == snap.text then
+      local r = lo + i - 1
+      local d = math.abs(r - expected)
+      if not best_dist or d < best_dist then
+        best, best_dist = r, d
+      end
+    end
+  end
+  if not best then return end
+  local delta = best - snap.row
+  local view = vim.fn.winsaveview()
+  view.lnum = best
+  view.col = math.min(snap.col, #snap.text)
+  view.topline = math.max(1, math.min(snap.topline + delta, count))
+  vim.fn.winrestview(view)
+end
+
+local function rewrite_row_mapper(old_lines, new_lines)
+  local p = 0
+  while p < #old_lines and p < #new_lines and old_lines[p + 1] == new_lines[p + 1] do
+    p = p + 1
+  end
+  local s = 0
+  while s < (#old_lines - p) and s < (#new_lines - p)
+    and old_lines[#old_lines - s] == new_lines[#new_lines - s] do
+    s = s + 1
+  end
+  local delta_total = #new_lines - #old_lines
+  local region_new = #new_lines - p - s
+  return function(row)
+    if row <= p then return row end
+    if row > #old_lines - s then return row + delta_total end
+    local off = math.min(row - p, math.max(region_new, 1))
+    return math.max(1, math.min(p + off, #new_lines))
+  end
+end
+
 local function jdtls_format_and_write(client, bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
@@ -1818,9 +1878,11 @@ local function jdtls_format_and_write(client, bufnr)
       end
       if not err and edits and #edits > 0 then
         vim.api.nvim_buf_call(bufnr, function()
+          local snap = snapshot_cursor_line(bufnr)
           local view = vim.fn.winsaveview()
           vim.lsp.util.apply_text_edits(edits, bufnr, client.offset_encoding)
           vim.fn.winrestview(view)
+          restore_cursor_by_content(snap)
         end)
         tick = vim.api.nvim_buf_get_changedtick(bufnr)
       end
@@ -1848,8 +1910,15 @@ local function gjf_format_and_write(client, bufnr)
       vim.api.nvim_buf_call(bufnr, function()
         if res.code == 0 and res.stdout and res.stdout ~= '' then
           local new_lines = vim.split(res.stdout:gsub('\n$', ''), '\n', { plain = true })
-          if not vim.deep_equal(new_lines, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) then
+          local old_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+          if not vim.deep_equal(new_lines, old_lines) then
             local view = vim.fn.winsaveview()
+            -- gjf may add/remove lines above the cursor (blank-line
+            -- collapsing, wrapping); map lnum/topline through the rewrite
+            -- instead of restoring absolute rows.
+            local map_row = rewrite_row_mapper(old_lines, new_lines)
+            view.lnum = map_row(view.lnum)
+            view.topline = map_row(view.topline)
             vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, new_lines)
             vim.fn.winrestview(view)
           end
@@ -1885,8 +1954,12 @@ local function organize_jdtls_imports_async(client, bufnr)
       return
     end
 
+    -- Organize-imports adds/removes import lines above the cursor; put the
+    -- cursor back on its original line afterwards (by content).
     if action.edit then
+      local snap = snapshot_cursor_line(bufnr)
       vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
+      restore_cursor_by_content(snap)
     end
 
     if action.command then
@@ -1894,7 +1967,9 @@ local function organize_jdtls_imports_async(client, bufnr)
       client:exec_cmd(command, { bufnr = bufnr }, function(err, result)
         vim.schedule(function()
           if not err and type(result) == 'table' and (result.changes or result.documentChanges) then
+            local snap = snapshot_cursor_line(bufnr)
             vim.lsp.util.apply_workspace_edit(result, client.offset_encoding)
+            restore_cursor_by_content(snap)
           end
           finish()
         end)
