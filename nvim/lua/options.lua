@@ -1138,6 +1138,41 @@ local function load_deferred()
       vim.lsp.inlay_hint.enable(true, { bufnr = args.buf })
     end,
   })
+  local fix_ns = vim.api.nvim_create_namespace('user_inlay_hint_gravity')
+  vim.api.nvim_set_decoration_provider(fix_ns, {
+    on_win = function(_, _, bufnr, topline, botline)
+      if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_buf_is_loaded(bufnr) then return end
+      local builtin_ns = {}
+      for _, client in ipairs(vim.lsp.get_clients({ bufnr = bufnr })) do
+        local ns = vim.api.nvim_get_namespaces()['nvim.lsp.inlay_hint:' .. client.id]
+        if ns then builtin_ns[#builtin_ns + 1] = ns end
+      end
+      if #builtin_ns == 0 then return end
+      -- scheduled: runs after builtin's on_win in this redraw pass, when
+      -- its marks actually exist (provider order is not guaranteed)
+      vim.schedule(function()
+        if not vim.api.nvim_buf_is_valid(bufnr) then return end
+        for _, ns in ipairs(builtin_ns) do
+          local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, { topline, 0 }, { botline + 1, 0 }, { details = true })
+          for _, m in ipairs(marks) do
+            local d = m[4]
+            if d and d.right_gravity ~= false and d.virt_text then
+              -- right_gravity is immutable on an existing mark: delete
+              -- and recreate at the same position with false
+              pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, m[1])
+              pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, m[2], m[3], {
+                virt_text = d.virt_text,
+                virt_text_pos = d.virt_text_pos or 'inline',
+                hl_group = d.hl_group,
+                priority = d.priority,
+                right_gravity = false,
+              })
+            end
+          end
+        end
+      end)
+    end,
+  })
 end
 
 vim.schedule(load_deferred)
