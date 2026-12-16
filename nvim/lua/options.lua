@@ -182,6 +182,16 @@ vim.api.nvim_create_autocmd("BufWritePre", {
 
 vim.keymap.set("n", "<leader>fm", function() format_web(vim.api.nvim_get_current_buf()) end, { desc = "Format buffer (prettier)" })
 
+vim.api.nvim_create_autocmd("FileType", {
+  group = vim.api.nvim_create_augroup("HtmlAngularIndent", { clear = true }),
+  pattern = "htmlangular",
+  callback = function(args)
+    vim.cmd("runtime! indent/html.vim")
+    vim.bo[args.buf].smartindent = false
+    vim.bo[args.buf].cindent = false
+  end,
+})
+
 vim.keymap.set("n", "<CR>", function()
   local function plain_enter()
     vim.api.nvim_feedkeys(vim.keycode("<CR>"), "n", false)

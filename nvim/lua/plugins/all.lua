@@ -1227,9 +1227,15 @@ return {
           yml = { inherit_defaults = true, 'docker_tags', 'docker_env', 'docker_volumes', 'docker_ports' },
           ['yaml.docker-compose'] = { inherit_defaults = true, 'docker_tags', 'docker_env', 'docker_volumes', 'docker_ports' },
           dockerfile = { inherit_defaults = true, 'docker_tags' },
+          htmlangular = { inherit_defaults = true, 'angular_tags' },
         },
         providers = {
           dadbod = { name = 'Dadbod', module = 'vim_dadbod_completion.blink' },
+          angular_tags = {
+            name = 'Angular tags',
+            module = 'angular_tags',
+            score_offset = 100,
+          },
           docker_tags = {
             name = 'Docker tags',
             module = 'docker_compose',
@@ -1260,8 +1266,18 @@ return {
           },
           buffer = {
             min_keyword_length = 1,
+            -- No popups while typing element text in Angular templates;
+            -- angular_tags (below) still offers component selectors there.
+            enabled = function() return not require('angular_tags').in_text_content() end,
+          },
+          path = {
+            enabled = function() return not require('angular_tags').in_text_content() end,
+          },
+          snippets = {
+            enabled = function() return not require('angular_tags').in_text_content() end,
           },
           lsp = {
+            enabled = function() return not require('angular_tags').in_text_content() end,
             async = true,
             transform_items = function(_, items)
               local Snippet = vim.lsp.protocol.InsertTextFormat.Snippet

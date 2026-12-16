@@ -13,7 +13,7 @@ local by_ft = {
   ['yaml.github'] = { 'gh_actions' },
   groovy = { 'groovy' }, Jenkinsfile = { 'groovy' },
   graphql = { 'graphql' },
-  html = { 'html', 'angular', 'emmet', 'tailwind' }, htmlangular = { 'html', 'angular', 'emmet', 'tailwind' },
+  html = { 'html', 'angular', 'emmet', 'tailwind' }, htmlangular = { 'angular', 'emmet', 'tailwind' },
   css = { 'css', 'emmet', 'tailwind' }, scss = { 'css', 'emmet', 'tailwind' }, less = { 'css', 'emmet', 'tailwind' },
   javascript = { 'typescript', 'eslint', 'tailwind' }, javascriptreact = { 'typescript', 'eslint', 'emmet', 'tailwind' },
   typescript = { 'typescript', 'angular', 'eslint', 'tailwind' }, typescriptreact = { 'typescript', 'angular', 'eslint', 'emmet', 'tailwind' },
