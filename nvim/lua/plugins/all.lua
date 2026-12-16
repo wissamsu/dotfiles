@@ -1739,13 +1739,13 @@ return {
         "<leader>dc",
         function()
           local dap = require("dap")
-          if dap.session() then
-            dap.continue()
+          if require("config.dap.javascript-dap").resume() then
+            return
           elseif vim.bo.filetype == "java" then
             require("config.dap.java-dap").launch()
           elseif vim.bo.filetype == "kotlin" then
             require("config.dap.kotlin-dap").launch()
-          elseif vim.bo.filetype:match("^(javascript|typescript)") then
+          elseif vim.bo.filetype:match("^javascript") or vim.bo.filetype:match("^typescript") then
             require("config.dap.javascript-dap").launch()
           else
             dap.continue()

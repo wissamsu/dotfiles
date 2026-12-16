@@ -50,17 +50,17 @@ function M.setup()
     return
   end
 
-  if not dap.adapters["pwa-node"] then
-    dap.adapters["pwa-node"] = {
-      type = "server",
-      host = "127.0.0.1",
-      port = "${port}",
-      executable = {
-        command = "node",
-        args = { server, "${port}" },
-      },
-    }
-  end
+  dap.adapters["pwa-node"] = {
+    type = "server",
+    -- js-debug binds via "localhost", which resolves to ::1 (IPv6) on
+    -- this system; forcing 127.0.0.1 gives ECONNREFUSED.
+    host = "localhost",
+    port = "${port}",
+    executable = {
+      command = "node",
+      args = { server, "${port}" },
+    },
+  }
   dap.adapters["pwa-chrome"] = dap.adapters["pwa-node"]
   dap.adapters["chrome"] = dap.adapters["pwa-node"]
   dap.adapters["node"] = dap.adapters["pwa-node"]
@@ -69,6 +69,55 @@ function M.setup()
   dap.configurations.javascriptreact = dap.configurations.javascript
   dap.configurations.typescript = dap.configurations.javascript
   dap.configurations.typescriptreact = dap.configurations.javascript
+
+  -- Show the DapStopped arrow (➜) on the stopped line for JS sessions.
+  -- nvim-dap only places it when it jumps to the frame; when js-debug
+  -- sends preserveFocusHint it is skipped and the (possibly unverified,
+  -- red) breakpoint dot is all that shows. Priority 23 keeps the arrow
+  -- above the breakpoint sign (21) on the same line, matching Java.
+  local stopped_group = "js-dap-stopped"
+  local function is_js(session)
+    local typ = session and session.config and session.config.type or ""
+    return typ:match("^pwa%-") or typ == "chrome" or typ == "node"
+  end
+  dap.listeners.after.event_stopped["js-stopped-sign"] = function(session)
+    if not is_js(session) then return end
+    -- current_frame is set asynchronously (stackTrace response), which
+    -- may land after this listener runs; retry briefly until it appears.
+    local function place(tries)
+      local frame = session.current_frame
+      local path = frame and frame.source and frame.source.path
+      if not path or not frame.line or frame.line < 1 then
+        if tries > 0 then
+          vim.defer_fn(function() place(tries - 1) end, 100)
+        end
+        return
+      end
+      local bufnr = nil
+      for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_get_name(b) == path then
+          bufnr = b
+          break
+        end
+      end
+      if not bufnr then
+        if tries > 0 then
+          vim.defer_fn(function() place(tries - 1) end, 100)
+        end
+        return
+      end
+      vim.fn.sign_unplace(stopped_group)
+      pcall(vim.fn.sign_place, 0, stopped_group, "DapStopped", bufnr,
+        { lnum = frame.line, priority = 23 })
+    end
+    vim.schedule(function() place(20) end)
+  end
+  local clear_stopped_sign = function(session)
+    if is_js(session) then vim.fn.sign_unplace(stopped_group) end
+  end
+  dap.listeners.after.event_continued["js-stopped-sign"] = clear_stopped_sign
+  dap.listeners.after.event_terminated["js-stopped-sign"] = clear_stopped_sign
+  dap.listeners.after.event_exited["js-stopped-sign"] = clear_stopped_sign
 end
 
 local function configurations_for(bufnr)
@@ -103,11 +152,45 @@ local function configurations_for(bufnr)
   }
 end
 
+-- Resume the active session without ever falling through to nvim-dap's
+-- configuration picker (which would offer the launch.json "ng serve" /
+-- "ng test" configs mid-debugging). Returns true if a session was handled.
+function M.resume()
+  local dap = require("dap")
+  local s = dap.session()
+  if not s then
+    local _, first = next(dap.sessions())
+    if first then
+      dap.set_session(first)
+      s = first
+    end
+  end
+  if not s then return false end
+
+  if not s.stopped_thread_id then
+    for id, t in pairs(s.threads or {}) do
+      if t.stopped then
+        s.stopped_thread_id = t.id or id
+        break
+      end
+    end
+  end
+
+  if s.stopped_thread_id then
+    -- Step the session directly instead of dap.continue(): continue()
+    -- can fall back to its configuration picker (launch.json names) when
+    -- its session/stopped-thread bookkeeping disagrees with reality.
+    s:_step("continue")
+  else
+    vim.notify("Debug session running (not stopped at a breakpoint)", vim.log.levels.INFO)
+  end
+  return true
+end
+
 function M.launch()
   local dap = require("dap")
 
-  if dap.session() then
-    dap.continue()
+  if M.resume() then
     return
   end
 
