@@ -43,6 +43,103 @@ local function angular_port(root)
   return 4200
 end
 
+local function read_file(path)
+  local f = io.open(path)
+  if not f then return nil end
+  local text = f:read("*a")
+  f:close()
+  return text
+end
+
+local function find_first(root, patterns)
+  for _, pat in ipairs(patterns) do
+    local hits = vim.fn.glob(root .. "/" .. pat, false, true)
+    if #hits > 0 then return hits[1] end
+  end
+  return nil
+end
+
+local function package_json(root)
+  local text = read_file(root .. "/package.json")
+  if not text then return nil end
+  local ok, decoded = pcall(vim.json.decode, text)
+  if not ok or type(decoded) ~= "table" then return nil end
+  return decoded
+end
+
+local function pkg_has_dep(pkg, name)
+  if not pkg then return false end
+  for _, field in ipairs({ "dependencies", "devDependencies", "peerDependencies" }) do
+    local deps = pkg[field]
+    if type(deps) == "table" and deps[name] ~= nil then return true end
+  end
+  return false
+end
+
+-- Framework detection. Angular keeps its historical behaviour; the order
+-- below only decides the browser URL label/port and which extra configs
+-- (Next server, Jest, Vitest) are offered.
+local function detect_framework(root)
+  local pkg = package_json(root)
+  local fw = { pkg = pkg }
+  fw.angular = vim.uv.fs_stat(root .. "/angular.json") ~= nil
+  fw.next = find_first(root, { "next.config.js", "next.config.mjs", "next.config.ts", "next.config.mts", "next.config.cjs" }) ~= nil
+    or pkg_has_dep(pkg, "next")
+  fw.vite = find_first(root, { "vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.cjs", "vite.config.cts" }) ~= nil
+    or pkg_has_dep(pkg, "vite")
+  fw.astro = find_first(root, { "astro.config.js", "astro.config.mjs", "astro.config.ts", "astro.config.mts" }) ~= nil
+    or pkg_has_dep(pkg, "astro")
+  fw.cra = pkg_has_dep(pkg, "react-scripts")
+  fw.jest = fw.cra
+    or find_first(root, { "jest.config.js", "jest.config.mjs", "jest.config.ts", "jest.config.mts", "jest.config.cjs", "jest.config.cts", "jest.config.json" }) ~= nil
+    or (pkg ~= nil and pkg.jest ~= nil)
+    or pkg_has_dep(pkg, "jest")
+    or pkg_has_dep(pkg, "@jest/core")
+  fw.vitest = find_first(root, { "vitest.config.js", "vitest.config.mjs", "vitest.config.ts", "vitest.config.mts", "vitest.config.cjs", "vitest.workspace.js", "vitest.workspace.ts" }) ~= nil
+    or pkg_has_dep(pkg, "vitest")
+  return fw
+end
+
+local function script_port(pkg)
+  if not pkg or type(pkg.scripts) ~= "table" then return nil end
+  for _, name in ipairs({ "dev", "start", "serve" }) do
+    local script = pkg.scripts[name]
+    if type(script) == "string" then
+      local port = script:match("%-%-port[%s=]+(%d+)") or script:match("%s%-p[%s=]+(%d+)")
+      if port then return tonumber(port) end
+    end
+  end
+  return nil
+end
+
+local function env_port(root)
+  local text = read_file(root .. "/.env")
+  if text then
+    local port = text:match("\nPORT%s*=%s*(%d+)") or text:match("^PORT%s*=%s*(%d+)")
+    if port then return tonumber(port) end
+  end
+  return nil
+end
+
+-- Dev-server port: framework defaults, overridden by explicit config
+-- (vite.config server.port / angular.json serve port / `--port` in the
+-- package.json dev script / PORT= in .env).
+local function dev_port(root, fw)
+  if fw.angular then return angular_port(root) end
+  if fw.vite then
+    local cfg = find_first(root, { "vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.cjs", "vite.config.cts" })
+    local text = cfg and read_file(cfg)
+    if text then
+      local port = text:match("server%s*[:{][^}]-port%s*:%s*(%d+)") or text:match("port%s*:%s*(%d+)")
+      if port then return tonumber(port) end
+    end
+    return env_port(root) or script_port(fw.pkg) or 5173
+  end
+  if fw.astro then return env_port(root) or script_port(fw.pkg) or 4321 end
+  -- Next.js, CRA, Remix and generic React dev servers all default to 3000.
+  return env_port(root) or script_port(fw.pkg) or 3000
+end
+
 function M.setup()
   local dap = require("dap")
   local server = adapter_path()
@@ -122,35 +219,116 @@ end
 
 local function configurations_for(bufnr)
   local root = project_root(bufnr) or vim.fn.getcwd()
-  return {
+  local fw = detect_framework(root)
+  local port = dev_port(root, fw)
+
+  local browser_name = "Chrome: dev server"
+  if fw.angular then
+    browser_name = "Chrome: ng serve"
+  elseif fw.vite then
+    browser_name = ("Chrome: Vite dev (%d)"):format(port)
+  elseif fw.next then
+    browser_name = ("Chrome: Next.js dev (%d)"):format(port)
+  elseif fw.cra then
+    browser_name = ("Chrome: CRA dev (%d)"):format(port)
+  elseif fw.astro then
+    browser_name = ("Chrome: Astro dev (%d)"):format(port)
+  end
+
+  local configs = {
     {
       type = "pwa-chrome",
       request = "launch",
-      name = "Chrome: ng serve",
-      url = ("http://localhost:%d/"):format(angular_port(root)),
+      name = browser_name,
+      url = ("http://localhost:%d/"):format(port),
       webRoot = root,
       sourceMaps = true,
     },
-    {
-      type = "pwa-node",
-      request = "launch",
-      name = "Node: current file",
-      program = "${file}",
-      cwd = root,
-      console = "internalConsole",
-      skipFiles = { "<node_internals>/**" },
-    },
-    {
-      type = "pwa-node",
-      request = "attach",
-      name = "Node: attach 9229",
-      port = 9229,
-      cwd = root,
-      restart = true,
-      skipFiles = { "<node_internals>/**" },
-    },
   }
+
+  -- Next.js runs a Node server next to the browser app; browser
+  -- breakpoints never hit server components/API routes without this.
+  if fw.next then
+    local next_bin = root .. "/node_modules/next/dist/bin/next"
+    if vim.uv.fs_stat(next_bin) then
+      table.insert(configs, {
+        type = "pwa-node",
+        request = "launch",
+        name = "Node: Next.js server",
+        program = next_bin,
+        args = { "dev" },
+        cwd = root,
+        console = "internalConsole",
+        skipFiles = { "<node_internals>/**" },
+      })
+    end
+  end
+
+  if fw.vitest then
+    local vitest_entry = root .. "/node_modules/vitest/vitest.mjs"
+    if vim.uv.fs_stat(vitest_entry) then
+      table.insert(configs, {
+        type = "pwa-node",
+        request = "launch",
+        name = "Node: Vitest (current file)",
+        program = vitest_entry,
+        args = { "run", "${file}" },
+        cwd = root,
+        console = "internalConsole",
+        skipFiles = { "<node_internals>/**" },
+      })
+    end
+  end
+
+  if fw.jest then
+    -- CRA runs Jest through react-scripts; everything else via jest itself.
+    local jest_program, jest_args = nil, { "--runInBand", "${file}" }
+    if fw.cra and not (fw.pkg and fw.pkg.jest ~= nil)
+      and not find_first(root, { "jest.config.js", "jest.config.mjs", "jest.config.ts", "jest.config.mts", "jest.config.cjs", "jest.config.cts", "jest.config.json" }) then
+      jest_program = root .. "/node_modules/react-scripts/scripts/test.js"
+      jest_args = { "--watchAll=false", "${file}" }
+    else
+      jest_program = root .. "/node_modules/jest/bin/jest.js"
+    end
+    if jest_program and vim.uv.fs_stat(jest_program) then
+      table.insert(configs, {
+        type = "pwa-node",
+        request = "launch",
+        name = "Node: Jest (current file)",
+        program = jest_program,
+        args = jest_args,
+        cwd = root,
+        console = "internalConsole",
+        skipFiles = { "<node_internals>/**" },
+      })
+    end
+  end
+
+  table.insert(configs, {
+    type = "pwa-node",
+    request = "launch",
+    name = "Node: current file",
+    program = "${file}",
+    cwd = root,
+    console = "internalConsole",
+    skipFiles = { "<node_internals>/**" },
+  })
+  table.insert(configs, {
+    type = "pwa-node",
+    request = "attach",
+    name = "Node: attach 9229",
+    port = 9229,
+    cwd = root,
+    restart = true,
+    skipFiles = { "<node_internals>/**" },
+  })
+  return configs
 end
+
+-- Exported for headless verification/tests; not used at runtime.
+M.configurations_for = configurations_for
+M.detect_framework = detect_framework
+M.dev_port = dev_port
 
 -- Resume the active session without ever falling through to nvim-dap's
 -- configuration picker (which would offer the launch.json "ng serve" /

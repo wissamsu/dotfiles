@@ -63,11 +63,25 @@ local servers_by_module = {
 }
 
 local loaded_modules = {}
-local function load_for_ft(ft)
+-- angularls is only relevant inside an Angular/Nx workspace. Without this
+-- gate it (and its vim.lsp.enable) gets loaded for every *.tsx/*.ts buffer
+-- even in plain React/Vite/Next projects. htmlangular is by definition
+-- Angular (see the html filetype rule below), so it skips the check.
+local function in_angular_workspace(bufnr)
+  local name = bufnr and vim.api.nvim_buf_get_name(bufnr) or ""
+  local dir = name ~= "" and vim.fs.dirname(name) or vim.fn.getcwd()
+  return #vim.fs.find('angular.json', { path = dir, upward = true }) > 0
+    or #vim.fs.find('nx.json', { path = dir, upward = true }) > 0
+end
+
+local function load_for_ft(ft, bufnr)
   local mods = ft and by_ft[ft]
   if not mods then return end
   for _, m in ipairs(mods) do
-    if not loaded_modules[m] then
+    if m == 'angular' and ft ~= 'htmlangular' and not in_angular_workspace(bufnr) then
+      -- Not marked loaded: an Angular file opened later in this session
+      -- will still load it (see the BufReadPre/FileType hooks below).
+    elseif not loaded_modules[m] then
       loaded_modules[m] = true
       require('config.lsp.' .. m)
       local servers = servers_by_module[m]
@@ -85,7 +99,7 @@ vim.api.nvim_create_autocmd('BufReadPre', {
     if name == '' then return end
     local ok, ft = pcall(vim.filetype.match, { buf = args.buf, filename = name })
     if ok and ft then
-      load_for_ft(type(ft) == 'table' and ft[1] or ft)
+      load_for_ft(type(ft) == 'table' and ft[1] or ft, args.buf)
     end
   end,
 })
@@ -93,7 +107,7 @@ vim.api.nvim_create_autocmd('BufReadPre', {
 vim.api.nvim_create_autocmd('FileType', {
   group = vim.api.nvim_create_augroup('LspLazyModulesByFt', { clear = true }),
   callback = function(args)
-    load_for_ft(vim.bo[args.buf].filetype)
+    load_for_ft(vim.bo[args.buf].filetype, args.buf)
   end,
 })
 

@@ -1898,6 +1898,7 @@ return {
       "nvim-lua/plenary.nvim",
       { "rcasia/neotest-java", build = ":NeotestJava setup", },
       "marilari88/neotest-vitest",
+      "nvim-neotest/neotest-jest",
     },
     cmd = { "Neotest" },
     keys = {
@@ -1954,6 +1955,84 @@ return {
       end
       if ok_vitest and vitest_adapter then
         table.insert(adapters, vitest_adapter)
+      end
+      local ok_jest, jest_adapter = pcall(function()
+        local function nearest_package_json(path)
+          local dir = vim.fs.dirname(path)
+          local found = vim.fs.find("package.json", { path = dir, upward = true })[1]
+          return found
+        end
+        local function parse_pkg(path)
+          local found = nearest_package_json(path)
+          if not found then return nil, nil end
+          local f = io.open(found)
+          if not f then return nil, vim.fs.dirname(found) end
+          local text = f:read("*a")
+          f:close()
+          local ok, decoded = pcall(vim.json.decode, text or "")
+          return (ok and type(decoded) == "table") and decoded or nil, vim.fs.dirname(found)
+        end
+        local function has_dep(pkg, name)
+          if not pkg then return false end
+          for _, field in ipairs({ "dependencies", "devDependencies" }) do
+            if type(pkg[field]) == "table" and pkg[field][name] ~= nil then return true end
+          end
+          return false
+        end
+        local jest_config_markers = {
+          "jest.config.js", "jest.config.mjs", "jest.config.ts", "jest.config.mts",
+          "jest.config.cjs", "jest.config.cts", "jest.config.json",
+        }
+        local function has_upward(dir, markers)
+          return vim.fs.root(dir, markers) ~= nil
+        end
+        local adapter = require("neotest-jest")({
+          jestCommand = function(path)
+            local pkg = parse_pkg(path or "")
+            local root = pkg and nearest_package_json(path or "")
+            local root_dir = root and vim.fs.dirname(root) or nil
+            local has_jest_config = root_dir ~= nil
+              and has_upward(root_dir, jest_config_markers)
+              and vim.fs.root(root_dir, jest_config_markers) == root_dir
+            if has_dep(pkg, "react-scripts") and not has_jest_config and not (pkg and pkg.jest ~= nil) then
+              return "npm test -- --watchAll=false"
+            end
+            return "npx jest"
+          end,
+          cwd = function(path)
+            local _, root = parse_pkg(path or "")
+            return root or vim.fn.getcwd()
+          end,
+        })
+        local original_is_test_file = adapter.is_test_file
+        adapter.is_test_file = function(file_path)
+          if type(file_path) ~= "string" then return false end
+          if not file_path:match("%.jsx?$") and not file_path:match("%.tsx?$") then return false end
+          local pkg, root = parse_pkg(file_path)
+          if not root then return false end
+          local has_jest_config = has_upward(vim.fs.dirname(file_path), jest_config_markers)
+          local is_jest_project = has_jest_config
+            or (pkg ~= nil and pkg.jest ~= nil)
+            or has_dep(pkg, "jest") or has_dep(pkg, "@jest/core") or has_dep(pkg, "react-scripts")
+          -- Vitest-only project: reject here without delegating upstream.
+          -- neotest-jest's dependency probe falls back to $cwd/package.json
+          -- and notifies on failure, which errors in neotest's fast-event
+          -- async context when cwd is not the project root.
+          local vitest_markers = {
+            "vitest.config.js", "vitest.config.mjs", "vitest.config.ts", "vitest.config.mts",
+            "vitest.config.cjs", "vitest.workspace.js", "vitest.workspace.ts",
+          }
+          if not is_jest_project
+            and (has_dep(pkg, "vitest") or has_upward(vim.fs.dirname(file_path), vitest_markers)) then
+            return false
+          end
+          if not original_is_test_file(file_path) then return false end
+          return is_jest_project
+        end
+        return adapter
+      end)
+      if ok_jest and jest_adapter then
+        table.insert(adapters, jest_adapter)
       end
       require("neotest").setup({
         adapters = adapters,
