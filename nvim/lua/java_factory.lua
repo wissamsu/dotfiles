@@ -406,7 +406,7 @@ end
 -- request (now cache-warm, so decoration is synchronous). Deliberately NOT
 -- emit_completions(): re-emitting blink-internal items re-runs
 -- transform_items (hint would stack) and mangles the item list.
--- Timing: wait for a quiet moment (no menu transform for 350ms, i.e. the
+-- Timing: wait for a quiet moment (no menu transform for 100ms, i.e. the
 -- user paused typing) instead of comparing cursor positions -- comparing
 -- positions aborted the refresh whenever the user typed one more character
 -- during the debounce, and the dirty flag was lost with it. The reopened
@@ -416,9 +416,9 @@ function M._schedule_reemit()
   if not refresh_dirty then return end
   if reemit_timer then reemit_timer:stop() end
   if not reemit_timer then reemit_timer = uv.new_timer() end
-  reemit_timer:start(350, 0, vim.schedule_wrap(function()
+  reemit_timer:start(100, 0, vim.schedule_wrap(function()
     if not refresh_dirty then return end
-    if uv.now() - last_transform_at < 350 then
+    if uv.now() - last_transform_at < 100 then
       return M._schedule_reemit() -- still typing; retry after a quiet gap
     end
     local ctx = last_ctx
@@ -457,11 +457,11 @@ function M._schedule_reemit()
     -- show() alone is a no-op while the menu is open; cycle it so a fresh
     -- request runs transform_items against the now-warm cache.
     cmp.hide()
-    vim.defer_fn(function()
-      if api.nvim_get_current_buf() ~= ctx.bufnr then return end
-      if api.nvim_get_mode().mode:sub(1, 1) ~= 'i' then return end
-      cmp.show()
-    end, 60)
+    vim.schedule(function()
+  if api.nvim_get_current_buf() ~= ctx.bufnr then return end
+  if api.nvim_get_mode().mode:sub(1, 1) ~= 'i' then return end
+  cmp.show()
+end)
   end))
 end
 
