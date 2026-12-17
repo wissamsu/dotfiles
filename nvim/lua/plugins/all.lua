@@ -1104,7 +1104,7 @@ return {
             },
             components = {
               label_description = {
-                width = { max = 40 },
+                width = { max = 72 },
                 text = function(ctx)
                   local max = 40
                   local desc = ''
@@ -1128,12 +1128,17 @@ return {
                     if desc == '' then desc = ctx.item.detail or '' end
                   end
 
+                  -- java_factory hints (⚑ factory / ⚠ no public ctor) get room
+                  if desc:find('^[⚑⚠]') then max = 72 end
                   if vim.fn.strdisplaywidth(desc) > max then
                     desc = '…' .. vim.fn.strcharpart(desc, vim.fn.strchars(desc) - (max - 1))
                   end
                   return desc
                 end,
                 highlight = function(ctx)
+                  if ctx.label_description and ctx.label_description:find('^[⚑⚠]') then
+                    return 'JavaFactoryHint'
+                  end
                   if ctx.label_description == 'required' then
                     return 'BlinkCmpRequired'
                   end
@@ -1279,7 +1284,7 @@ return {
           lsp = {
             enabled = function() return not require('angular_tags').in_text_content() end,
             async = true,
-            transform_items = function(_, items)
+            transform_items = function(ctx, items)
               local Snippet = vim.lsp.protocol.InsertTextFormat.Snippet
               local PlainText = vim.lsp.protocol.InsertTextFormat.PlainText
               local gh = vim.bo.filetype == 'yaml.github'
@@ -1326,6 +1331,11 @@ return {
                     description = 'required',
                   })
                 end
+              end
+              -- Java: flag classes with no public ctor but a static factory
+              -- (e.g. Logger.getLogger()) and offer the factory as a snippet.
+              if vim.bo.filetype == 'java' then
+                items = require('java_factory').transform(ctx, items)
               end
               return items
             end,
@@ -1457,6 +1467,7 @@ return {
 
     config = function(_, opts)
       require('blink.cmp').setup(opts)
+      require('java_factory').setup()
 
       local function set_max_items(args)
         require('blink.cmp.config').completion.list.max_items =
@@ -1479,6 +1490,7 @@ return {
         set(0, 'BlinkCmpKindOther', { fg = '#00bfbf' })
         set(0, 'BlinkCmpSource', { fg = '#808080', italic = true, bold = true })
         set(0, 'BlinkCmpLabelDescription', { fg = '#808080', italic = true })
+        set(0, 'JavaFactoryHint', { fg = '#f9e2af', bold = true })
       end
 
       hl()
