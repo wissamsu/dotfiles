@@ -440,6 +440,33 @@ local function rewrite_row_mapper(old_lines, new_lines)
   end
 end
 
+local function restore_folds_after_format(bufnr)
+  for _, delay in ipairs({ 50, 250, 600 }) do
+    vim.defer_fn(function()
+      if not vim.api.nvim_buf_is_valid(bufnr) then return end
+      pcall(function()
+        local parser = vim.treesitter.get_parser(bufnr)
+        if parser then parser:parse() end
+      end)
+      for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+        vim.api.nvim_win_call(win, function()
+          if vim.wo.foldlevel < 99 then vim.wo.foldlevel = 99 end
+          vim.cmd('silent! normal! zR')
+          -- zR lowers foldlevel to the buffer's max fold level; restore 99
+          -- so later fold recomputes don't start closing deeper folds.
+          if vim.wo.foldlevel < 99 then vim.wo.foldlevel = 99 end
+        end)
+      end
+      local close_imports = _G.close_imports_for_buf
+      if close_imports then
+        -- close_imports requires bufnr to be current (same guard as the
+        -- TextChanged handlers); buf_call makes it current for the call.
+        pcall(vim.api.nvim_buf_call, bufnr, function() close_imports(bufnr) end)
+      end
+    end, delay)
+  end
+end
+
 local function jdtls_format_and_write(client, bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) then return end
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
@@ -479,6 +506,7 @@ local function jdtls_format_and_write(client, bufnr)
         end)
         tick = vim.api.nvim_buf_get_changedtick(bufnr)
       end
+      restore_folds_after_format(bufnr)
       write_if_needed()
     end)
   end, bufnr)
@@ -533,6 +561,7 @@ local function gjf_format_and_write(client, bufnr)
           vim.cmd('silent noautocmd write')
         end
       end)
+      restore_folds_after_format(bufnr)
     end)
   end)
 end

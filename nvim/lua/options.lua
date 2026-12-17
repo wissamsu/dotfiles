@@ -732,6 +732,7 @@ local function load_deferred()
     end
   end
 
+  _G.close_imports_for_buf = function(buf) close_imports(buf, true) end
   local import_counts, import_pending = {}, {}
 
   -- Undo/redo can reopen the import fold (even when the import count is
