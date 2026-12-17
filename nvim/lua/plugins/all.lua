@@ -1104,7 +1104,7 @@ return {
             },
             components = {
               label_description = {
-                width = { max = 72 },
+                width = { max = 52 },
                 text = function(ctx)
                   local max = 40
                   local desc = ''
@@ -1129,7 +1129,7 @@ return {
                   end
 
                   -- java_factory hints (⚑ factory / ⚠ no public ctor) get room
-                  if desc:find('^[⚑⚠]') then max = 72 end
+                  if desc:find('^[⚑⚠]') then max = 52 end
                   if vim.fn.strdisplaywidth(desc) > max then
                     desc = '…' .. vim.fn.strcharpart(desc, vim.fn.strchars(desc) - (max - 1))
                   end
