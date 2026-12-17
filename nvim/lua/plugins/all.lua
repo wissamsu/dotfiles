@@ -1223,7 +1223,7 @@ return {
       },
 
       sources = {
-        default = { 'lsp', 'path', 'snippets', 'buffer' },
+        default = { 'lsp', 'path', 'snippets' },
         per_filetype = {
           sql = { inherit_defaults = true, 'dadbod' },
           mysql = { inherit_defaults = true, 'dadbod' },
