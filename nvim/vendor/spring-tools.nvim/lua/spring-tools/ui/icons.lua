@@ -48,6 +48,13 @@ M.data_kinds = {
   kafka_topic = "\u{f086}",
   kafka_broker = "\u{f233}",
   websocket = "\u{f1e6}",
+  redis = "\u{f1c7}",
+  redis_hash = "\u{f1c7}",
+  redis_cache = "\u{f0e7}",
+  redis_repo = "\u{f0c8}",
+  redis_template = "\u{f013}",
+  redis_listener = "\u{f086}",
+  redis_server = "\u{f233}",
 }
 
 M.misc = {

@@ -113,6 +113,25 @@ function M.checks(root)
   local v = vim.version()
   add(v.minor >= 10 and "ok" or "warn", "neovim", ("0.%d.%d"):format(v.minor, v.patch) .. (v.minor >= 10 and "" or " — 0.10+ recommended"))
 
+  -- Redis (detection only: no network probe here, :SpringRedisPing does that)
+  do
+    local ok_r, redis = pcall(require, "spring-tools.redis")
+    if ok_r then
+      local data = redis.scan_root(root, true)
+      if redis.has_redis(data) then
+        local via = nil
+        local container = redis.find_container(data.server)
+        local cli = redis.host_cli()
+        if container then via = "docker exec " .. container .. " redis-cli"
+        elseif cli then via = cli .. " @ " .. redis.display(data.connection)
+        else via = "no running Redis container and no redis-cli/valkey-cli on PATH" end
+        local deps = (#data.dependencies > 0) and (" [" .. table.concat(data.dependencies, ", ") .. "]") or ""
+        add((container or cli) and "ok" or "warn", "redis",
+          redis.display(data.connection) .. deps .. " — live via " .. via)
+      end
+    end
+  end
+
   -- Actuator exposure (static hint from config)
   local props = {}
   pcall(function() props = require("spring-tools.ports").read_config(root) end)

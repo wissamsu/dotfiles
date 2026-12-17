@@ -62,6 +62,19 @@ M.defaults = {
     timeout = 10,          -- seconds
     poll_seconds = 1,      -- auto-refresh while the Eureka tab is visible (0 = off)
   },
+  redis = {
+    -- Live Redis access (:SpringRedisPing/Info/Keys/Get) prefers
+    -- `docker exec <container> redis-cli`, falling back to a host cli.
+    container = nil,       -- force this container name (nil = autodetect from compose)
+    cli = "redis-cli",     -- host cli fallback (valkey-cli auto-detected)
+    max_keys = 200,        -- cap for :SpringRedisKeys / Data-tab key scans
+    host = nil,            -- explicit connection override (else application config/compose)
+    port = nil,
+    password = nil,
+    database = nil,
+    profile = nil,         -- named entry in profiles to use for live commands
+    profiles = {},         -- { staging = "redis://:pass@host:6379/0" }
+  },
   startup = {
     timeout_seconds = 120, -- per-service wait-for-responding budget in :SpringStartAll
     poll_seconds = 2,      -- health probe interval while waiting

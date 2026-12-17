@@ -1,5 +1,6 @@
 local persistence = require("spring-tools.persistence")
 local messaging = require("spring-tools.messaging")
+local redis = require("spring-tools.redis")
 local project = require("spring-tools.project")
 local sidebar = require("spring-tools.ui.sidebar")
 local sections = require("spring-tools.ui.sections").new("persistence")
@@ -57,10 +58,35 @@ local function append_messaging(items, mdata, indent, suffix)
   end
 end
 
+local function redis_count(rdata)
+  if not rdata or not redis.has_redis(rdata) then return 0 end
+  return (rdata.server and 1 or 0) + #rdata.hashes + #rdata.repositories
+    + #rdata.templates + #rdata.caches + #rdata.listeners
+end
+
+local function append_redis(items, rdata, indent, suffix)
+  if not rdata or not redis.has_redis(rdata) then return end
+  local key = "redis" .. suffix
+  local collapsed = sections:is_collapsed(key)
+  local label = "Redis @ " .. redis.display(rdata.connection)
+  items[#items + 1] = { type = "section_header", section_key = key, label = label .. "  (" .. redis_count(rdata) .. ")", collapsed = collapsed, _indent = indent or 0 }
+  if collapsed then return end
+  local function add(item_type, entry)
+    items[#items + 1] = { type = item_type, entry = entry, section_key = key, _indent = indent or 0 }
+  end
+  if rdata.server then add("redis_server_item", rdata.server) end
+  for _, e in ipairs(rdata.hashes) do add("redis_hash_item", e) end
+  for _, e in ipairs(rdata.repositories) do add("redis_repo_item", e) end
+  for _, e in ipairs(rdata.caches) do add("redis_cache_item", e) end
+  for _, e in ipairs(rdata.templates) do add("redis_template_item", e) end
+  for _, e in ipairs(rdata.listeners) do add("redis_listener_item", e) end
+end
+
 local function append_project_sections(items, group, indent)
   local suffix = ":" .. group.root
   if #group.migrations > 0 then append(items, "migrations" .. suffix, "Migrations", group.migrations, "migration_item", indent) end
   append_messaging(items, group.messaging, indent, suffix)
+  append_redis(items, group.redis, indent, suffix)
 end
 
 function M:load_items(force)
@@ -78,7 +104,9 @@ function M:load_items(force)
     end
     for root, g in pairs(groups) do
       g.messaging = messaging.scan_root(root, force)
+      g.redis = redis.scan_root(root, force)
       M._total = M._total + #g.migrations + #(g.messaging.topics or {}) + #(g.messaging.websockets or {})
+        + redis_count(g.redis)
     end
 
     local function render_proj_tree(proj_list, indent)
@@ -111,9 +139,11 @@ function M:load_items(force)
 
   persistence.build_index(scan_dir(), force)
   local mdata = messaging.scan_root(scan_dir(), force)
-  M._total = #persistence.migrations + #mdata.topics + #mdata.websockets
+  local rdata = redis.scan_root(scan_dir(), force)
+  M._total = #persistence.migrations + #mdata.topics + #mdata.websockets + redis_count(rdata)
   append(M.items, "migrations", "Migrations", persistence.migrations, "migration_item")
   append_messaging(M.items, mdata, 0, "")
+  append_redis(M.items, rdata, 0, "")
 end
 
 function M:render_item(item, selected)
@@ -148,6 +178,63 @@ function M:render_item(item, selected)
       seg(e.name, "SpringToolsBeanName"),
     }
     if e.kinds and #e.kinds > 0 then out[#out + 1] = seg("  [" .. table.concat(e.kinds, ",") .. "]", "SpringToolsDim") end
+    return { { segments = out } }
+  end
+  if item.type == "redis_server_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_server .. " ", "SpringToolsConfigKey"),
+      seg("Redis " .. (e.host or "?") .. ":" .. tostring(e.port or e.container_port or 6379), "SpringToolsBeanName"),
+    }
+    if e.service then out[#out + 1] = seg("  [" .. e.service .. "]", "SpringToolsDim") end
+    if e.container_name then out[#out + 1] = seg("  (" .. e.container_name .. ")", "SpringToolsDim") end
+    out[#out + 1] = seg("  (Enter: live INFO)", "SpringToolsDim")
+    return { { segments = out } }
+  end
+  if item.type == "redis_hash_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_hash .. " ", "SpringToolsAccent"),
+      seg(e.name or "?", "SpringToolsBeanName"),
+    }
+    if e.value then out[#out + 1] = seg("  [@RedisHash " .. e.value .. "]", "SpringToolsDim") end
+    if e.ttl then out[#out + 1] = seg("  ttl=" .. e.ttl, "SpringToolsDim") end
+    return { { segments = out } }
+  end
+  if item.type == "redis_repo_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_repo .. " ", "SpringToolsAccent"),
+      seg(e.name or "?", "SpringToolsBeanName"),
+    }
+    if e.entity then out[#out + 1] = seg("  -> " .. e.entity, "SpringToolsDim") end
+    return { { segments = out } }
+  end
+  if item.type == "redis_cache_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_cache .. " ", "SpringToolsAccent"),
+      seg(e.name or "?", "SpringToolsBeanName"),
+    }
+    out[#out + 1] = seg("  [" .. tostring(e.kind or "cache") .. "]", "SpringToolsDim")
+    return { { segments = out } }
+  end
+  if item.type == "redis_template_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_template .. " ", "SpringToolsAccent"),
+      seg(e.name or e.type or "?", "SpringToolsBeanName"),
+    }
+    if e.type and e.name ~= e.type then out[#out + 1] = seg("  [" .. e.type .. "]", "SpringToolsDim") end
+    return { { segments = out } }
+  end
+  if item.type == "redis_listener_item" then
+    local out = {
+      seg(pad .. "    ", ""),
+      seg(icons.data_kinds.redis_listener .. " ", "SpringToolsAccent"),
+      seg(e.channel or "?", "SpringToolsBeanName"),
+    }
+    out[#out + 1] = seg("  [" .. tostring(e.kind or "listener") .. "]", "SpringToolsDim")
     return { { segments = out } }
   end
   if item.type == "ws_item" then
@@ -286,6 +373,46 @@ function M:on_activate(idx)
     end)
     return
   end
+  if item.type == "redis_server_item" then
+    redis.show_info(e.root)
+    return
+  end
+  if item.type == "redis_cache_item" then
+    local sidebar_win = sidebar.win
+    vim.ui.select({
+      "Browse live keys (" .. e.name .. "*)",
+      "Jump to source",
+    }, { prompt = "Redis cache " .. e.name .. ": " }, function(choice)
+      if not choice then return end
+      if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+        pcall(vim.api.nvim_set_current_win, sidebar_win)
+      end
+      if choice == "Jump to source" then
+        sidebar.open_in_main(e.file, e.line)
+      else
+        redis.show_keys(e.root, e.name .. "*")
+      end
+    end)
+    return
+  end
+  if item.type == "redis_hash_item" and e.value then
+    local sidebar_win = sidebar.win
+    vim.ui.select({
+      "Browse live keys (" .. e.value .. ":*)",
+      "Jump to source",
+    }, { prompt = "Redis hash " .. (e.name or "?") .. ": " }, function(choice)
+      if not choice then return end
+      if sidebar_win and vim.api.nvim_win_is_valid(sidebar_win) then
+        pcall(vim.api.nvim_set_current_win, sidebar_win)
+      end
+      if choice == "Jump to source" then
+        sidebar.open_in_main(e.file, e.line)
+      else
+        redis.show_keys(e.root, e.value .. ":*")
+      end
+    end)
+    return
+  end
   if item.type == "ws_item" then
     if not e.url then
       sidebar.open_in_main(e.file, e.line)
@@ -310,6 +437,10 @@ function M:on_activate(idx)
   end
   if e then sidebar.open_in_main(e.file, e.line) end
 end
+
+M._redis_count = redis_count
+M._append_redis = append_redis
+M._sections = sections
 
 function M:fold_all(open)
   if open then sections._expand_all = true; sidebar.refresh(); vim.defer_fn(function() sections._expand_all = false end, 50)

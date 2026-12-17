@@ -765,5 +765,190 @@ if ok_msg then
   pcall(vim.fn.jobstop, srv)
 end
 
+-- Redis: compose/config resolution + code scan + live plan builders (no network)
+local ok_red, redis = pcall(require, "spring-tools.redis")
+check("redis loads", ok_red)
+if ok_red then
+  local tmp = vim.fn.tempname()
+  local src = tmp .. "/src/main/java/com/example"
+  vim.fn.mkdir(src, "p")
+  vim.fn.mkdir(tmp .. "/src/main/resources", "p")
+  vim.fn.writefile({
+    "<project><dependencies>",
+    "<dependency><artifactId>spring-boot-starter-data-redis-reactive</artifactId></dependency>",
+    "<dependency><artifactId>spring-boot-starter-cache</artifactId></dependency>",
+    "</dependencies></project>",
+  }, tmp .. "/pom.xml")
+  vim.fn.writefile({
+    "services:",
+    "  redis:",
+    "    image: redis:8-alpine",
+    "    container_name: redis_cache",
+    "    ports:",
+    "      - \"6380:6379\"",
+    "    command: [\"redis-server\", \"--appendonly\", \"yes\", \"--requirepass\", \"secret123\"]",
+    "  redis-commander:",
+    "    image: rediscommander/redis-commander:latest",
+  }, tmp .. "/compose.yaml")
+  vim.fn.writefile({
+    "spring:", "  data:", "    redis:",
+    "      host: ${REDIS_HOST:localhost}",
+    "      port: ${REDIS_PORT:6380}",
+    "      password: ${REDIS_PASSWORD:secret123}",
+  }, tmp .. "/src/main/resources/application.yaml")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.data.redis.core.RedisHash;",
+    "@RedisHash(\"product\")",
+    "public class Product { private String id; }",
+  }, src .. "/Product.java")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.data.repository.CrudRepository;",
+    "public interface ProductRepository extends CrudRepository<Product, String> {}",
+  }, src .. "/ProductRepository.java")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.data.redis.core.RedisTemplate;",
+    "import org.springframework.data.redis.cache.RedisCacheManager;",
+    "public class RedisConfig {",
+    "  RedisTemplate<String, Object> redisTemplate() { return null; }",
+    "  RedisCacheManager cacheManager() { return RedisCacheManager.builder(null).withCacheConfiguration(\"users\", null).build(); } }",
+  }, src .. "/RedisConfig.java")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.cache.annotation.Cacheable;",
+    "public class CacheService { @Cacheable(\"users\") public String find() { return \"\"; } }",
+  }, src .. "/CacheService.java")
+  vim.fn.writefile({
+    "package com.example;",
+    "import org.springframework.data.redis.listener.ChannelTopic;",
+    "public class ListenerCfg { Object t = new ChannelTopic(\"events\"); }",
+  }, src .. "/ListenerCfg.java")
+
+  vim.env.REDIS_HOST = nil; vim.env.REDIS_PORT = nil; vim.env.REDIS_PASSWORD = nil
+  local rdata = redis.scan_root(tmp, true)
+  check("redis deps reactive+cache", vim.tbl_contains(rdata.dependencies, "data-redis-reactive") and vim.tbl_contains(rdata.dependencies, "cache"), vim.inspect(rdata.dependencies))
+  check("redis server from compose (commander excluded)",
+    #rdata.servers == 1 and rdata.server.container_name == "redis_cache"
+      and rdata.server.port == 6380 and rdata.server.password == "secret123", vim.inspect(rdata.servers))
+  check("redis connection resolved from config", rdata.connection.host == "localhost"
+    and rdata.connection.port == 6380 and rdata.connection.password == "secret123", vim.inspect(rdata.connection))
+  check("redis display masks password", redis.display(rdata.connection):find("localhost:6380") ~= nil
+    and redis.display(rdata.connection):find("secret123") == nil and redis.display(rdata.connection):find("(auth)") ~= nil,
+    redis.display(rdata.connection))
+  local hash = rdata.hashes[1]
+  check("redis @RedisHash found", hash ~= nil and hash.name == "Product" and hash.value == "product", vim.inspect(rdata.hashes))
+  check("redis repository found", #rdata.repositories == 1 and rdata.repositories[1].entity == "Product", vim.inspect(rdata.repositories))
+  local tmpl_types = {}
+  for _, t in ipairs(rdata.templates) do tmpl_types[t.type] = true end
+  check("redis templates detected", tmpl_types.RedisTemplate == true and tmpl_types["cache-manager"] == true, vim.inspect(rdata.templates))
+  local cache_names = {}
+  for _, c in ipairs(rdata.caches) do cache_names[c.name] = true end
+  check("redis cache names (manager + annotation)", cache_names.users == true, vim.inspect(rdata.caches))
+  check("redis listener channel", #rdata.listeners >= 1 and rdata.listeners[1].channel == "events", vim.inspect(rdata.listeners))
+  check("redis has_redis true", redis.has_redis(rdata) == true)
+  local empty = vim.fn.tempname(); vim.fn.mkdir(empty, "p")
+  vim.fn.writefile({ "<project></project>" }, empty .. "/pom.xml")
+  check("redis has_redis false on empty project", redis.has_redis(redis.scan_root(empty, true)) == false)
+
+  local prof = redis.parse_profile_url("redis://:pw123@cachehost:6380/2")
+  check("redis profile url parsed", prof ~= nil and prof.host == "cachehost" and prof.port == 6380
+    and prof.database == 2 and prof.password == "pw123", vim.inspect(prof))
+  check("redis placeholder default", redis.resolve_placeholder("${REDIS_HOST:localhost}") == "localhost")
+  vim.env.REDIS_HOST = "envhost"
+  check("redis placeholder env wins", redis.resolve_placeholder("${REDIS_HOST:localhost}") == "envhost")
+  vim.env.REDIS_HOST = nil
+
+  local plan = redis.cli_plan(rdata.connection, { "PING" }, { container = "redis_cache" })
+  local pcs = plan and table.concat(plan.cmd, " ") or ""
+  check("redis docker exec plan", pcs:find("docker exec redis_cache redis%-cli") ~= nil
+    and pcs:find("%-%-no%-auth%-warning") ~= nil and pcs:find("%-a secret123") ~= nil and pcs:find("PING") ~= nil, pcs)
+  check("redis redact hides password", redis.redact(plan.cmd, rdata.connection):find("secret123") == nil
+    and redis.redact(plan.cmd, rdata.connection):find("%*%*%*%*") ~= nil, redis.redact(plan.cmd, rdata.connection))
+
+  do
+    local fakebin = tmp .. "/fakebin"
+    vim.fn.mkdir(fakebin, "p")
+    vim.fn.writefile({
+      "#!/bin/sh",
+      "if [ \"$1\" = \"ps\" ]; then",
+      "  printf 'other-redis-1\\tredis:7-alpine\\n'",
+      "  printf 'redis_cache\\tredis:8-alpine\\n'",
+      "  exit 0; fi",
+      "exit 0",
+    }, fakebin .. "/docker")
+    vim.fn.system({ "chmod", "+x", fakebin .. "/docker" })
+    local oldpath = vim.env.PATH
+    vim.env.PATH = fakebin .. ":" .. oldpath
+    local found = redis.find_container(rdata.server)
+    vim.env.PATH = oldpath
+    check("redis container exact container_name wins", found == "redis_cache", found)
+  end
+
+  local parsed_keys = redis.parse_keys_output({ "users::1", "string", "60", "users::2", "hash", "-1", "trailing" })
+  check("redis keys triples parsed", #parsed_keys == 2 and parsed_keys[1].ttl == 60 and parsed_keys[2].type == "hash", vim.inspect(parsed_keys))
+  local kplan = redis.keys_plan(rdata.connection, "users::*", { container = "redis_cache" })
+  local kcs = kplan and table.concat(kplan.cmd, " ") or ""
+  check("redis keys plan is SCAN-by-EVAL with pattern", kplan ~= nil and kcs:find("EVAL") ~= nil
+    and kplan.script:find("SCAN") ~= nil and kplan.script:find("MATCH") ~= nil and kcs:find("users::%*") ~= nil, kcs)
+  check("redis value_args dispatch", redis.value_args("hash", "k")[1] == "HGETALL"
+    and redis.value_args("zset", "k")[1] == "ZRANGE" and redis.value_args("stream", "k")[1] == "XRANGE"
+    and redis.value_args("string", "k")[1] == "GET" and redis.value_args(nil, "k")[1] == "GET")
+
+  -- Live exec path through a fake docker (ps + exec redis-cli emulation)
+  do
+    local fakebin = tmp .. "/fakebin2"
+    vim.fn.mkdir(fakebin, "p")
+    vim.fn.writefile({
+      "#!/bin/sh",
+      "case \"$1\" in",
+      "  ps) printf 'redis_cache\\tredis:8-alpine\\n'; exit 0;;",
+      "  exec) shift; shift;;",
+      "esac",
+      "case \"$*\" in",
+      "  *redis-cli*) ;;",
+      "esac",
+      "case \"$*\" in",
+      "  *EVAL*) printf 'users::1\\nstring\\n60\\n';;",
+      "  *PING*) echo PONG;;",
+      "  *TYPE*) echo hash;;",
+      "  *HGETALL*) printf 'field1\\nvalue1\\n';;",
+      "esac",
+      "exit 0",
+    }, fakebin .. "/docker")
+    vim.fn.system({ "chmod", "+x", fakebin .. "/docker" })
+    local oldpath = vim.env.PATH
+    vim.env.PATH = fakebin .. ":" .. oldpath
+    local plines = redis.run_cli(rdata.connection, { "PING" }, {})
+    local ok_ping = plines ~= nil and table.concat(plines, "\n"):find("PONG") ~= nil
+    local vlines, vok = redis.get_value(rdata.connection, "users::1")
+    local ok_get = vok and vlines ~= nil and table.concat(vlines, "\n"):find("field1") ~= nil
+    local kentries, kok = redis.scan_keys(rdata.connection, "users::*", {})
+    local ok_keys = kok and kentries ~= nil and #kentries == 1 and kentries[1].key == "users::1" and kentries[1].ttl == 60
+    vim.env.PATH = oldpath
+    check("redis live ping via fake docker exec", ok_ping, vim.inspect(plines))
+    check("redis live type-aware get via fake docker exec", ok_get, vim.inspect(vlines))
+    check("redis live scan keys via fake docker exec", ok_keys, vim.inspect(kentries))
+  end
+
+  local ok_pv, pview = pcall(require, "spring-tools.ui.views.persistence")
+  check("persistence view loads", ok_pv)
+  if ok_pv then
+    pview._sections.collapsed["redis"] = false -- sections default to collapsed
+    local items = {}
+    pview._append_redis(items, rdata, 0, "")
+    local types = {}
+    for _, it in ipairs(items) do types[it.type] = true end
+    check("redis Data-tab items built", types.redis_server_item == true and types.redis_hash_item == true
+      and types.redis_repo_item == true and types.redis_cache_item == true and pview._redis_count(rdata) > 0, vim.inspect(types))
+  end
+  if ok_doc then
+    local has_redis_check = false
+    for _, r in ipairs(doctor.checks(tmp)) do if r.item == "redis" then has_redis_check = true end end
+    check("doctor reports redis", has_redis_check)
+  end
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end

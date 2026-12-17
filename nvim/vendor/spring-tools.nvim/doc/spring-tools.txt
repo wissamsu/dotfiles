@@ -93,6 +93,11 @@ Core:
   :SpringUnusedDeps            Unused dependencies                *SpringUnusedDeps*
   :SpringEntities              Entities/repos/migrations picker   *SpringEntities*
   :SpringData                  Persistence sidebar view           *SpringData*
+  :SpringRedis                 Data view (Redis section)          *SpringRedis*
+  :SpringRedisPing             Ping Redis (docker exec / redis-cli) *SpringRedisPing*
+  :SpringRedisInfo             Redis INFO (server/memory/keyspace) *SpringRedisInfo*
+  :SpringRedisKeys [pattern]   Scan keys by pattern (type/TTL)     *SpringRedisKeys*
+  :SpringRedisGet [key]        Show a key's value (type-aware)     *SpringRedisGet*
   :SpringOpenApiEndpoints      Browse spec endpoints              *SpringOpenApiEndpoints*
   :SpringOpenApiDrift          Spec vs code drift                 *SpringOpenApiDrift*
   :SpringOpenApiImport         Import spec as saved requests      *SpringOpenApiImport*
@@ -142,7 +147,11 @@ Actuator    Live console: health components, live beans (+static diff),
             its own port and grouped under a project header. Auto-polls
             every `actuator.poll_seconds` (default 2, 0 = off) while visible.
 Data        JPA entities (fields/relations), Spring Data repositories,
-            Flyway/Liquibase migrations.
+            Flyway/Liquibase migrations, Kafka topics, WebSocket endpoints,
+            and a Redis section (server, @RedisHash types, Redis
+            repositories, cache names, RedisTemplate beans, listeners).
+            Redis server/cache/hash items offer live actions on Enter
+            (INFO / key browse); others jump to source.
 Eureka      Registered applications/instances from the Eureka server
             (URL from `eureka.url` or eureka.client.serviceUrl.defaultZone).
             Enter an instance for details; `a` jumps to its Actuator tab.
@@ -160,6 +169,15 @@ Live sections appear in the Endpoints view after discovery:
 
 Ports and the GraphQL path are auto-detected from application.properties /
 application.yml (server.port, grpc.server.port, spring.graphql.path).
+
+Redis live commands (:SpringRedisPing/:SpringRedisInfo/:SpringRedisKeys/
+:SpringRedisGet) run `docker exec <container> redis-cli ...` against the
+compose redis/valkey service when one is running (no host redis-cli
+needed), falling back to a host redis-cli/valkey-cli using the resolved
+spring.data.redis.* (Boot 3) / spring.redis.* (Boot 2) connection.
+:SpringRedisKeys uses SCAN (never KEYS *) with a per-key type/TTL lookup
+capped by redis.max_keys. Passwords are never displayed (:SpringDoctor
+shows the connection with auth masked as "(auth)").
 
 ==============================================================================
 7. TELESCOPE                                                  *spring-tools-telescope*
@@ -202,6 +220,16 @@ Options live under setup({ ... }); notable keys:
   http_client.env_files        .env files for {{var}} substitution in requests.
   http_client.auth_profiles    Named auth profiles (bearer/basic/api-key headers).
   debug.host / debug.port      JDWP attach defaults (localhost:5005).
+  redis.container              Force the Redis container for live commands
+                               (default: autodetected from compose).
+  redis.cli                    Host redis-cli fallback name (valkey-cli is
+                               auto-detected when redis-cli is absent).
+  redis.max_keys               Cap for :SpringRedisKeys scans (default 200).
+  redis.profile / redis.profiles  Named live-connection overrides, e.g.
+                               { staging = "redis://:pass@host:6379/0" }.
+  redis.host/port/password/database  Explicit live-connection override
+                               (else spring.data.redis.* / spring.redis.*,
+                               then the compose redis service).
   sidebar.keymaps.switch_actuator / switch_data
                                Tab keys for the Actuator (8) and Data (9) views.
 

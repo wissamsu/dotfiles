@@ -58,6 +58,7 @@ function M.setup()
     if #gradle_roots > 0 then
       build.fetch_gradle_tasks(gradle_roots)
     end
+    pcall(function() require("spring-tools.redis").invalidate_cache() end)
     utils.notify("Spring Tools indexes refreshed")
   end, { desc = "Refresh all Spring Tools indexes" })
 
@@ -67,6 +68,7 @@ function M.setup()
     require("spring-tools.project")._excluded = {}
     os.remove(vim.fn.stdpath("data") .. "/spring-tools/projects.json")
     require("spring-tools.project").projects = {}
+    pcall(function() require("spring-tools.redis").invalidate_cache() end)
     vim.schedule(function()
       require("spring-tools.ui.sidebar").refresh()
     end)
@@ -309,6 +311,41 @@ function M.setup()
   vim.api.nvim_create_user_command("SpringData", function()
     M.open_sidebar("data")
   end, { desc = "Open persistence (data) view" })
+
+  -- Redis ---------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringRedis", function()
+    M.open_sidebar("data")
+  end, { desc = "Open Data view (Redis section)" })
+  vim.api.nvim_create_user_command("SpringRedisPing", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.redis").ping(root)
+  end, { desc = "Ping the configured Redis/Valkey (docker exec or host redis-cli)" })
+  vim.api.nvim_create_user_command("SpringRedisInfo", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.redis").show_info(root)
+  end, { desc = "Show Redis INFO (server/memory/keyspace/...)" })
+  vim.api.nvim_create_user_command("SpringRedisKeys", function(opts)
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local pattern = opts.args ~= "" and opts.args or nil
+    if not pattern then
+      vim.ui.input({ prompt = "Key pattern (SCAN MATCH): ", default = "*" }, function(p)
+        if p ~= nil and p ~= "" then require("spring-tools.redis").show_keys(root, p) end
+      end)
+    else
+      require("spring-tools.redis").show_keys(root, pattern)
+    end
+  end, { nargs = "?", desc = "List Redis keys matching a SCAN pattern (with type/TTL)" })
+  vim.api.nvim_create_user_command("SpringRedisGet", function(opts)
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local key = opts.args ~= "" and opts.args or nil
+    if not key then
+      vim.ui.input({ prompt = "Key: " }, function(k)
+        if k ~= nil and k ~= "" then require("spring-tools.redis").show_get(root, k) end
+      end)
+    else
+      require("spring-tools.redis").show_get(root, key)
+    end
+  end, { nargs = "?", desc = "Show a Redis key's value (type-aware: hash/list/set/zset/stream/string)" })
 
   -- OpenAPI (static) ---------------------------------------------------------------
   vim.api.nvim_create_user_command("SpringOpenApiEndpoints", function()
