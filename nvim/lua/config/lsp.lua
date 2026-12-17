@@ -67,11 +67,19 @@ local loaded_modules = {}
 -- gate it (and its vim.lsp.enable) gets loaded for every *.tsx/*.ts buffer
 -- even in plain React/Vite/Next projects. htmlangular is by definition
 -- Angular (see the html filetype rule below), so it skips the check.
+local marker_cache = {}
+local function has_marker(dir, names)
+  local key = dir .. '|' .. table.concat(names, ',')
+  if marker_cache[key] == nil then
+    marker_cache[key] = #vim.fs.find(names, { path = dir, upward = true }) > 0
+  end
+  return marker_cache[key]
+end
+
 local function in_angular_workspace(bufnr)
   local name = bufnr and vim.api.nvim_buf_get_name(bufnr) or ""
   local dir = name ~= "" and vim.fs.dirname(name) or vim.fn.getcwd()
-  return #vim.fs.find('angular.json', { path = dir, upward = true }) > 0
-    or #vim.fs.find('nx.json', { path = dir, upward = true }) > 0
+  return has_marker(dir, { 'angular.json', 'nx.json' })
 end
 
 local function load_for_ft(ft, bufnr)
@@ -82,11 +90,17 @@ local function load_for_ft(ft, bufnr)
       -- Not marked loaded: an Angular file opened later in this session
       -- will still load it (see the BufReadPre/FileType hooks below).
     elseif not loaded_modules[m] then
-      loaded_modules[m] = true
-      require('config.lsp.' .. m)
-      local servers = servers_by_module[m]
-      if servers and #servers > 0 then
-        vim.lsp.enable(servers)
+      local module = 'config.lsp.' .. m
+      local ok, err = pcall(require, module)
+      if ok then
+        loaded_modules[m] = true
+        local servers = servers_by_module[m]
+        if servers and #servers > 0 then
+          vim.lsp.enable(servers)
+        end
+      else
+        package.loaded[module] = nil -- so it can be retried
+        vim.notify(module .. ': ' .. err, vim.log.levels.ERROR)
       end
     end
   end
@@ -119,7 +133,7 @@ vim.filetype.add({
     -- projects keep the html filetype (and treesitter/indent behaviour).
     ['.*%.html'] = function(path)
       local dir = vim.fs.dirname(path)
-      if #vim.fs.find('angular.json', { path = dir, upward = true }) > 0 then
+      if has_marker(dir, { 'angular.json' }) then
         return 'htmlangular'
       end
       return 'html'

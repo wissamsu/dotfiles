@@ -1282,11 +1282,16 @@ return {
             enabled = function() return not require('angular_tags').in_text_content() end,
           },
           lsp = {
-            enabled = function() return not require('angular_tags').in_text_content() end,
             async = true,
             transform_items = function(ctx, items)
               local Snippet = vim.lsp.protocol.InsertTextFormat.Snippet
               local PlainText = vim.lsp.protocol.InsertTextFormat.PlainText
+              if require('angular_tags').in_text_content() then
+                return vim.tbl_filter(function(it)
+                  local client = vim.lsp.get_client_by_id(it.client_id)
+                  return client ~= nil and client.name == 'emmet'
+                end, items)
+              end
               local gh = vim.bo.filetype == 'yaml.github'
 
               -- Required input names come from the server's "Missing required inputs" diagnostic

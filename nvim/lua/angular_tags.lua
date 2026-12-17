@@ -5,8 +5,16 @@
 local api = vim.api
 local uv = vim.uv or vim.loop
 
-local TTL_MS = 5000
-local cache = {} -- root -> { at = ms, selectors = { { selector = , file = } } }
+local TTL_MS = 5 * 60 * 1000 -- backup, for changes made outside Neovim
+local cache = {}
+
+api.nvim_create_autocmd('BufWritePost', {
+  group = api.nvim_create_augroup('angular_tags_cache', { clear = true }),
+  pattern = '*.ts',
+  callback = function()
+    for _, entry in pairs(cache) do entry.stale = true end
+  end,
+})
 
 local function empty(callback)
   callback({ items = {}, is_incomplete_forward = false, is_incomplete_backward = false })
@@ -20,38 +28,54 @@ local function angular_root(bufnr)
   return vim.fs.dirname(found[1])
 end
 
-local function scan_selectors(root)
-  local selectors, seen = {}, {}
-  local files = vim.fs.find(function(n) return n:match('%.ts$') and not n:match('%.spec%.ts$') end, {
-    path = root .. '/src',
-    type = 'file',
-    limit = 2000,
-  })
-  for _, file in ipairs(files) do
-    if not file:find('/node_modules/', 1, true) then
-      local ok, lines = pcall(vim.fn.readfile, file)
-      if ok and lines then
-        local text = table.concat(lines, '\n')
-        for sel in text:gmatch("selector%s*:%s*['\"]([%w%-]+)['\"]") do
-          if not seen[sel] then
-            seen[sel] = true
-            selectors[#selectors + 1] = { selector = sel, file = file }
+local function scan_selectors(root, done)
+  local files, selectors, seen, i = nil, {}, {}, 1
+
+  local function step()
+    files = files or vim.fs.find(function(n)
+      return n:match('%.ts$') and not n:match('%.spec%.ts$')
+    end, { path = root .. '/src', type = 'file', limit = 2000 })
+
+    for _ = 1, 50 do -- 50 files, then let Neovim breathe
+      local file = files[i]
+      if not file then
+        table.sort(selectors, function(a, b) return a.selector < b.selector end)
+        return done(selectors)
+      end
+      i = i + 1
+      if not file:find('/node_modules/', 1, true) then
+        local ok, lines = pcall(vim.fn.readfile, file)
+        if ok then
+          local text = table.concat(lines, '\n')
+          for sel in text:gmatch("selector%s*:%s*['\"]([%w%-]+)['\"]") do
+            if not seen[sel] then
+              seen[sel] = true
+              selectors[#selectors + 1] = { selector = sel, file = file }
+            end
           end
         end
       end
     end
+    vim.defer_fn(step, 1)
   end
-  table.sort(selectors, function(a, b) return a.selector < b.selector end)
-  return selectors
+
+  vim.defer_fn(step, 1)
 end
 
 local function selectors_for(root)
-  local now = uv.now()
-  local hit = cache[root]
-  if hit and now - hit.at < TTL_MS then return hit.selectors end
-  local selectors = scan_selectors(root)
-  cache[root] = { at = now, selectors = selectors }
-  return selectors
+  local entry = cache[root]
+  if not entry then
+    entry = { selectors = {}, at = 0, stale = true }
+    cache[root] = entry
+  end
+  if not entry.scanning and (entry.stale or uv.now() - entry.at > TTL_MS) then
+    entry.scanning, entry.stale = true, false
+    scan_selectors(root, function(selectors)
+      entry.selectors, entry.at = selectors, uv.now()
+      entry.scanning, entry.loaded = false, true
+    end)
+  end
+  return entry.selectors, not entry.loaded
 end
 
 local source = {}
@@ -60,7 +84,7 @@ local source = {}
 -- 'tag'  -> inside `<...` (tag name or attributes)
 -- 'text' -> after a `>` (element content), or before any bracket
 -- '{{' after the last '>' counts as 'tag' (interpolation expression).
-function source.bracket_state()
+local function compute_bracket_state()
   local bufnr = api.nvim_get_current_buf()
   if vim.bo[bufnr].filetype ~= 'htmlangular' then return 'text' end
   local row, col = unpack(api.nvim_win_get_cursor(0))
@@ -80,6 +104,18 @@ function source.bracket_state()
   if last_lt > last_gt then return 'tag' end
   if last_gt > 0 and text:sub(last_gt + 1):find('{{', 1, true) then return 'tag' end
   return 'text'
+end
+
+local last_key, last_state
+
+function source.bracket_state()
+  local bufnr = api.nvim_get_current_buf()
+  local row, col = unpack(api.nvim_win_get_cursor(0))
+  local key = table.concat({ bufnr, api.nvim_buf_get_changedtick(bufnr), row, col }, ':')
+  if key ~= last_key then
+    last_key, last_state = key, compute_bracket_state()
+  end
+  return last_state
 end
 
 -- True when the cursor is in element text content. Used by the other
@@ -144,7 +180,8 @@ function source:get_completions(ctx, callback)
 
   local kinds = require('blink.cmp.types').CompletionItemKind
   local items = {}
-  for _, entry in ipairs(selectors_for(root)) do
+    local selectors, loading = selectors_for(root)
+  for _, entry in ipairs(selectors) do
     local sel = entry.selector
     items[#items + 1] = {
       label = sel,
@@ -162,7 +199,7 @@ function source:get_completions(ctx, callback)
       },
     }
   end
-  callback({ items = items, is_incomplete_forward = false, is_incomplete_backward = false })
+  callback({ items = items, is_incomplete_forward = loading, is_incomplete_backward = false })
 end
 
 return source
