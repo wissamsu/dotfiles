@@ -111,23 +111,6 @@ local function ensure_jdtls(root, bufnr)
   return client
 end
 
-local function when_jdtls_ready(client, callback)
-  if client.initialized then
-    callback()
-    return
-  end
-
-  local deadline = vim.uv.now() + 30000
-  local timer = assert(vim.uv.new_timer())
-  timer:start(100, 100, vim.schedule_wrap(function()
-    if client.initialized or client:is_stopped() or vim.uv.now() >= deadline then
-      timer:stop()
-      timer:close()
-      callback()
-    end
-  end))
-end
-
 vim.lsp.config('springls', {
   root_dir = function(bufnr, on_dir)
     local name = vim.fs.basename(vim.api.nvim_buf_get_name(bufnr))
@@ -142,17 +125,8 @@ vim.lsp.config('springls', {
       return
     end
 
-    local jdtls = ensure_jdtls(root, bufnr)
-    if not jdtls then
-      on_dir(root)
-      return
-    end
-
-    when_jdtls_ready(jdtls, function()
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        on_dir(root)
-      end
-    end)
+    ensure_jdtls(root, bufnr)
+    on_dir(root)
   end,
   cmd = function(dispatchers, _)
     local jar = spring_boot_ls_jar()

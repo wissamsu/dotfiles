@@ -1,5 +1,45 @@
+local _shared = require('config.lsp.shared')
+local mason_bin = _shared.mason_bin
+
 local kotlin_completion_warmed = {}
 local kotlin_progress_titles = {}
+
+local ktlint_pending = {}
+local function ktlint_format(bufnr, on_done)
+  on_done = on_done or function() end
+  if ktlint_pending[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then
+    return on_done()
+  end
+  local exe = mason_bin .. 'ktlint'
+  if vim.fn.executable(exe) == 0 then
+    exe = vim.fn.exepath('ktlint')
+  end
+  if exe == '' then
+    return on_done()
+  end
+  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), '\n') .. '\n'
+  ktlint_pending[bufnr] = true
+  vim.system({ exe, '-F', '--stdin', '--log-level=none' }, { stdin = text, text = true }, function(res)
+    vim.schedule(function()
+      ktlint_pending[bufnr] = nil
+      if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then
+        return on_done()
+      end
+      local out = res.stdout
+      if out and out ~= '' and out ~= text then
+        local lines = vim.split(out:gsub('\n$', ''), '\n', { plain = true })
+        vim.api.nvim_buf_call(bufnr, function()
+          local view = vim.fn.winsaveview()
+          vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+          vim.fn.winrestview(view)
+          vim.cmd('silent noautocmd write')
+        end)
+      end
+      on_done()
+    end)
+  end)
+end
 
 local function seed_kotlin_completion_cache(client, source_buf)
   if not client.server_capabilities.completionProvider then
@@ -188,11 +228,16 @@ local function kotlin_organize_imports(client, bufnr)
 
   local function save()
     vim.b[bufnr].kotlin_organize_pending = false
-    if vim.api.nvim_buf_is_valid(bufnr) and vim.bo[bufnr].modified then
-      vim.api.nvim_buf_call(bufnr, function()
-        vim.cmd('silent noautocmd update')
-      end)
+    if not vim.api.nvim_buf_is_valid(bufnr) then
+      return
     end
+    ktlint_format(bufnr, function()
+      if vim.api.nvim_buf_is_valid(bufnr) and vim.bo[bufnr].modified then
+        vim.api.nvim_buf_call(bufnr, function()
+          vim.cmd('silent noautocmd update')
+        end)
+      end
+    end)
   end
 
   local function apply(action)
@@ -236,6 +281,7 @@ local function kotlin_organize_imports(client, bufnr)
       end
       if err or not action then
         vim.b[bufnr].kotlin_organize_pending = false
+        ktlint_format(bufnr)
         return
       end
       if not action.edit and not action.command and client:supports_method('codeAction/resolve') then
@@ -263,6 +309,19 @@ vim.api.nvim_create_autocmd('LspAttach', {
         kotlin_organize_imports(client, args.buf)
       end,
     })
+  end,
+})
+vim.api.nvim_create_autocmd('BufWritePost', {
+  group = vim.api.nvim_create_augroup('KotlinFormatOnSave', { clear = true }),
+  pattern = { '*.kt', '*.kts' },
+  callback = function(args)
+    if not vim.b[args.buf]._save_had_changes then
+      return
+    end
+    if #vim.lsp.get_clients({ bufnr = args.buf, name = 'kotlin_lsp' }) > 0 then
+      return
+    end
+    ktlint_format(args.buf)
   end,
 })
 vim.lsp.config('kotlin_lsp', {

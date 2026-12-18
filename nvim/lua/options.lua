@@ -239,6 +239,9 @@ vim.api.nvim_create_autocmd("BufWritePost", {
 		"*.less",
 		"*.json",
 		"*.jsonc",
+		"*.md",
+		"*.mdx",
+		"*.markdown",
 		"*.vue",
 	},
 	callback = function(args)
@@ -246,6 +249,76 @@ vim.api.nvim_create_autocmd("BufWritePost", {
 			return
 		end
 		format_web(args.buf)
+	end,
+})
+
+local sqruff_pending = {}
+
+local function sqruff_command()
+	local exe = mason_bin_dir .. "sqruff"
+	if vim.fn.executable(exe) == 1 then
+		return exe
+	end
+	local path = vim.fn.exepath("sqruff")
+	return path ~= "" and path or nil
+end
+
+local function format_sql(bufnr)
+	if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+		return
+	end
+	if sqruff_pending[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then
+		return
+	end
+	local name = vim.api.nvim_buf_get_name(bufnr)
+	if name == "" then
+		return
+	end
+	local cmd = sqruff_command()
+	if not cmd then
+		return
+	end
+
+	sqruff_pending[bufnr] = true
+	local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+	local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
+
+	vim.system(
+		{ cmd, "fix", "-f", "none", "-" },
+		{ stdin = text, text = true },
+		vim.schedule_wrap(function(res)
+			sqruff_pending[bufnr] = nil
+			if res.code ~= 0 or not res.stdout or res.stdout == "" then
+				return
+			end
+			if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then
+				return
+			end
+			if res.stdout == text then
+				return
+			end
+			local lines = vim.split(res.stdout, "\n", { plain = true })
+			if lines[#lines] == "" then
+				table.remove(lines)
+			end
+			vim.api.nvim_buf_call(bufnr, function()
+				local view = vim.fn.winsaveview()
+				vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+				vim.fn.winrestview(view)
+				vim.cmd("silent noautocmd write")
+			end)
+		end)
+	)
+end
+
+vim.api.nvim_create_autocmd("BufWritePost", {
+	group = vim.api.nvim_create_augroup("SqlFormatOnSave", { clear = true }),
+	pattern = "*.sql",
+	callback = function(args)
+		if not vim.b[args.buf]._save_had_changes then
+			return
+		end
+		format_sql(args.buf)
 	end,
 })
 

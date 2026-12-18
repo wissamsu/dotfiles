@@ -89,21 +89,7 @@ return {
 	},
 	{
 		"nvim-mini/mini.nvim",
-		keys = {
-			{
-				"<C-n>",
-				function()
-					local MiniFiles = require("mini.files")
-					if not MiniFiles.close() then
-						local buf_name = vim.api.nvim_buf_get_name(0)
-						local path = vim.uv.fs_stat(buf_name) and buf_name or vim.uv.cwd()
-						MiniFiles.open(path, false)
-						pcall(MiniFiles.reveal_cwd)
-					end
-				end,
-				desc = "Toggle file explorer",
-			},
-		},
+		event = "VeryLazy",
 		config = function()
 			local set_hl = function()
 				vim.api.nvim_set_hl(0, "MiniIndentscopeSymbol", { fg = "#ffcc66" })
@@ -178,6 +164,7 @@ return {
 					signs = { add = "+", change = "~", delete = "-" },
 				},
 			})
+			local function setup_files()
 			local kind_icons = {
 				class = { glyph = "\u{f1b2}", hl = "JavaKindClass" },
 				interface = { glyph = "\u{f12e}", hl = "JavaKindInterface" },
@@ -482,6 +469,19 @@ return {
 					end
 				end,
 			})
+			end
+
+			vim.keymap.set("n", "<C-n>", function()
+				setup_files()
+				local MiniFiles = require("mini.files")
+				if not MiniFiles.close() then
+					local buf_name = vim.api.nvim_buf_get_name(0)
+					local path = vim.uv.fs_stat(buf_name) and buf_name or vim.uv.cwd()
+					MiniFiles.open(path, false)
+					pcall(MiniFiles.reveal_cwd)
+				end
+			end, { desc = "Toggle file explorer" })
+
 			vim.keymap.set("n", "<leader>dg", function()
 				require("mini.diff").goto_hunk("next")
 			end, { desc = "Next git hunk" })
@@ -2486,6 +2486,7 @@ return {
 			"json-lsp",
 			"kotlin-debug-adapter",
 			"kotlin-language-server",
+			"ktlint",
 			"lemminx",
 			"lua-language-server",
 			"neocmakelsp",

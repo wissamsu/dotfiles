@@ -1,3 +1,16 @@
+local _shared = require('config.lsp.shared')
+local resolve_command = _shared.resolve_command
+
+vim.lsp.config('postgres_ls', {
+  cmd = { resolve_command('postgres-language-server'), 'lsp-proxy' },
+  filetypes = { 'sql' },
+  root_dir = function(bufnr, on_dir)
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local root = vim.fs.root(bufnr, { 'postgres-language-server.jsonc', '.git' })
+    on_dir(root or (name ~= '' and vim.fs.dirname(name)) or vim.fn.getcwd())
+  end,
+})
+
 local function sql_keyword_db()
   if vim.fn.executable('sqlite3') == 0 then
     return nil
