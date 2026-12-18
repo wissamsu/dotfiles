@@ -1382,12 +1382,18 @@ return {
 					},
 					dockerfile = { inherit_defaults = true, "docker_tags" },
 					htmlangular = { inherit_defaults = true, "angular_tags" },
+					drools = { inherit_defaults = true, "drools_packages" },
 				},
 				providers = {
 					dadbod = { name = "Dadbod", module = "vim_dadbod_completion.blink" },
 					angular_tags = {
 						name = "Angular tags",
 						module = "angular_tags",
+						score_offset = 100,
+					},
+					drools_packages = {
+						name = "Drools packages",
+						module = "drools_packages",
 						score_offset = 100,
 					},
 					docker_tags = {
@@ -1498,13 +1504,20 @@ return {
 							if vim.bo.filetype == "java" then
 								items = require("java_factory").transform(ctx, items)
 							end
+							if vim.bo.filetype == "drools" then
+								items = require("drools_imports").transform(ctx, items)
+							end
 							return items
 						end,
 						override = {
 							get_trigger_characters = function(self)
 								local chars = self:get_trigger_characters()
-								if not vim.tbl_contains(chars, "@") then
-									table.insert(chars, "@")
+								-- drools-lsp advertises no trigger characters; '.'
+								-- makes member completion pop up after `$order.`.
+								for _, c in ipairs({ "@", "." }) do
+									if not vim.tbl_contains(chars, c) then
+										table.insert(chars, c)
+									end
 								end
 								return chars
 							end,

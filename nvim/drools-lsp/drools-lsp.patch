@@ -1,5 +1,5 @@
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassIndex.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassIndex.java
-index 97940a4..cc476ec 100644
+index 97940a4af7..cc476ec019 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassIndex.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassIndex.java
 @@ -25,6 +25,7 @@ import java.nio.file.Path;
@@ -97,7 +97,7 @@ index 97940a4..cc476ec 100644
          List<String> result = new ArrayList<>();
          for (Map.Entry<String, List<String>> entry : index.entrySet()) {
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassMemberIndex.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassMemberIndex.java
-index 8dc6e68..811a5df 100644
+index 8dc6e68162..811a5dfcff 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassMemberIndex.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/ClassMemberIndex.java
 @@ -348,6 +348,113 @@ public final class ClassMemberIndex implements AutoCloseable {
@@ -231,7 +231,7 @@ index 8dc6e68..811a5df 100644
                  String property = propertyNameOf(m);
                  if (property != null) {
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLCompletionHelper.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLCompletionHelper.java
-index 21eeb3c..b841238 100644
+index 21eeb3cc8d..cfe336ed2e 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLCompletionHelper.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLCompletionHelper.java
 @@ -29,6 +29,8 @@ import java.util.Objects;
@@ -258,10 +258,15 @@ index 21eeb3c..b841238 100644
      private DRLCompletionHelper() {
      }
  
-@@ -152,6 +162,19 @@ public class DRLCompletionHelper {
-             }
-         }
- 
+@@ -148,21 +158,144 @@ public class DRLCompletionHelper {
+             List<CompletionItem> members = memberItemsForChain(chain, text, caretPosition,
+                     compilationUnit, caretTokenIndex, classIndex, memberIndex, documentPath, openFiles);
+             if (members != null) {
+-                return members;
++                return dedupePropertyAndMethodItems(members, text, caretPosition);
++            }
++        }
++
 +        // A partial segment after a dot (`System.out.pr|`) is the same member
 +        // position: answer with the whole member set and let the client filter
 +        // by the typed prefix. Without this, c3 sees only an opaque RHS chunk.
@@ -271,22 +276,71 @@ index 21eeb3c..b841238 100644
 +                    compilationUnit, caretTokenIndex, classIndex, memberIndex, documentPath, openFiles);
 +            if (members != null) {
 +                addNearMatchFilterText(members, wordPrefixBeforeCaret(text, caretPosition));
-+                return members;
++                return dedupePropertyAndMethodItems(members, text, caretPosition);
+             }
+         }
+ 
+-        // Right after '(' the matched token is the paren itself, for which c3
+-        // yields no candidates; look one token ahead for the constraint, but
+-        // keep the paren's index to resolve the pattern type (its span ends at
+-        // '(' until the closing ')' is typed).
++        // Right after '(' or ',' the matched token is the paren/comma itself,
++        // for which c3 yields no useful candidates (it predicts the follow set
++        // of what precedes, not the start of what comes next); look one token
++        // ahead for the constraint, but keep the original index to resolve the
++        // pattern type (its span ends at '(' until the closing ')' is typed).
+         int candidatesIndex = caretTokenIndex;
+-        if (caretTokenIndex >= 0 && caretTokenIndex < drlParser.getInputStream().size() - 1
+-                && drlParser.getInputStream().get(caretTokenIndex).getType() == DRL10Lexer.LPAREN) {
+-            candidatesIndex = caretTokenIndex + 1;
++        if (caretTokenIndex >= 0 && caretTokenIndex < drlParser.getInputStream().size() - 1) {
++            int tokenType = drlParser.getInputStream().get(caretTokenIndex).getType();
++            if (tokenType == DRL10Lexer.LPAREN || tokenType == DRL10Lexer.COMMA) {
++                candidatesIndex = caretTokenIndex + 1;
 +            }
 +        }
 +
-         // Right after '(' the matched token is the paren itself, for which c3
-         // yields no candidates; look one token ahead for the constraint, but
-         // keep the paren's index to resolve the pattern type (its span ends at
-@@ -162,7 +185,30 @@ public class DRLCompletionHelper {
-             candidatesIndex = caretTokenIndex + 1;
-         }
- 
--        return getCompletionItems(drlParser, candidatesIndex, caretTokenIndex, compilationUnit, classIndex, prefix, memberIndex, documentPath, openFiles);
 +        List<CompletionItem> items = new ArrayList<>(getCompletionItems(
 +                drlParser, candidatesIndex, caretTokenIndex, compilationUnit, classIndex, prefix,
 +                memberIndex, documentPath, openFiles));
 +
++        // Caret on whitespace right after a constraint comma (`, |)`): c3 at the
++        // following token predicts the end of the constraint list, not the start
++        // of a new constraint, so the field items are added directly here. The
++        // enclosing pattern is resolved from its opening paren (walked back to),
++        // since error recovery around the empty constraint hides the comma from
++        // the pattern's parse-tree span.
++        if (compilationUnit != null && caretTokenIndex >= 0) {
++            int prev = caretTokenIndex;
++            while (prev >= 0 && drlParser.getInputStream().get(prev).getType() == DRL10Lexer.WS) {
++                prev--;
++            }
++            boolean commaBefore = prev >= 0
++                    && drlParser.getInputStream().get(prev).getType() == DRL10Lexer.COMMA;
++            boolean fieldsAbsent = items.stream().noneMatch(i -> i.getKind() == CompletionItemKind.Field);
++            if (commaBefore && fieldsAbsent) {
++                int open = -1;
++                int depth = 0;
++                for (int i = caretTokenIndex; i >= 0; i--) {
++                    int type = drlParser.getInputStream().get(i).getType();
++                    if (type == DRL10Lexer.RPAREN) {
++                        depth++;
++                    } else if (type == DRL10Lexer.LPAREN) {
++                        if (depth == 0) {
++                            open = i;
++                            break;
++                        }
++                        depth--;
++                    }
++                }
++                if (open >= 0) {
++                    items.addAll(getFieldCompletionItems(compilationUnit, open, classIndex, memberIndex,
++                            documentPath, openFiles));
++                }
++            }
+         }
+ 
+-        return getCompletionItems(drlParser, candidatesIndex, caretTokenIndex, compilationUnit, classIndex, prefix, memberIndex, documentPath, openFiles);
 +        // The RHS is lexed as opaque chunks, so c3 cannot predict DRL's
 +        // consequence built-ins. Add the ones matching the word being typed;
 +        // uppercase words get classpath types, mirroring the pattern position.
@@ -306,11 +360,78 @@ index 21eeb3c..b841238 100644
 +                }
 +            }
 +        }
-+        return items;
++        return dedupePropertyAndMethodItems(items, text, caretPosition);
++    }
++
++    /**
++     * Record accessors (and bean getters) surface twice: once as a property
++     * ({@code name}, kind Field) from the member view and once as the Java
++     * method ({@code name()}, kind Method). Only one form applies per section:
++     * the {@code when} constraints use properties, the {@code then}
++     * consequence is Java code and uses methods. Drops the other form for
++     * items sharing a label.
++     */
++    private static List<CompletionItem> dedupePropertyAndMethodItems(List<CompletionItem> items,
++                                                                     String text, Position caret) {
++        if (items == null || items.size() < 2 || text == null || caret == null) {
++            return items;
++        }
++        int offset = DRLHoverHelper.positionToOffset(text, caret);
++        String before = text.substring(0, Math.max(0, Math.min(offset, text.length())));
++        boolean inThen = before.lastIndexOf("then") > before.lastIndexOf("when");
++
++        Set<String> fields = new HashSet<>();
++        Set<String> methods = new HashSet<>();
++        for (CompletionItem item : items) {
++            if (item.getLabel() == null) {
++                continue;
++            }
++            if (item.getKind() == CompletionItemKind.Field) {
++                fields.add(item.getLabel());
++            } else if (item.getKind() == CompletionItemKind.Method) {
++                methods.add(item.getLabel());
++            }
++        }
++        if (fields.isEmpty() || methods.isEmpty()) {
++            return items;
++        }
++        List<CompletionItem> out = new ArrayList<>(items.size());
++        for (CompletionItem item : items) {
++            String label = item.getLabel();
++            if (label != null) {
++                if (!inThen && item.getKind() == CompletionItemKind.Method && fields.contains(label)) {
++                    continue; // when: keep the property form
++                }
++                if (inThen && item.getKind() == CompletionItemKind.Field && methods.contains(label)) {
++                    continue; // then: keep the method form
++                }
++            }
++            out.add(item);
++        }
++        return out;
      }
  
      static List<CompletionItem> getCompletionItems(DRL10Parser drlParser, int nodeIndex) {
-@@ -286,6 +332,185 @@ public class DRLCompletionHelper {
+@@ -171,7 +304,17 @@ public class DRLCompletionHelper {
+ 
+     static List<CompletionItem> getCompletionItems(DRL10Parser drlParser, int nodeIndex, int patternTokenIndex, DRL10Parser.CompilationUnitContext compilationUnit, ClassIndex classIndex, String prefix, ClassMemberIndex memberIndex, Path documentPath, Map<Path, String> openFiles) {
+         CodeCompletionCore core = new CodeCompletionCore(drlParser, PREFERRED_RULES, Tokens.IGNORED);
+-        CodeCompletionCore.CandidatesCollection candidates = core.collectCandidates(nodeIndex, null);
++        CodeCompletionCore.CandidatesCollection candidates;
++        try {
++            candidates = core.collectCandidates(nodeIndex, null);
++        } catch (RuntimeException e) {
++            // antlr4-c3 can fail on error-recovered input (e.g. an empty
++            // constraint after a comma: NPE on a null follow set). Treat it
++            // as "no predicted candidates" so the position-specific fallbacks
++            // (field completion after ',') still run instead of the whole
++            // request failing.
++            candidates = new CodeCompletionCore.CandidatesCollection();
++        }
+ 
+         if (candidates.rules.containsKey(DRL10Parser.RULE_consequenceBody)) {
+             // in RHS consequence, parser cannot suggest DRL_RHS_END because of island mode approach, so we add it manually
+@@ -286,6 +429,185 @@ public class DRLCompletionHelper {
          return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '.';
      }
  
@@ -496,7 +617,7 @@ index 21eeb3c..b841238 100644
      /**
       * Member items for a dotted path the caret sits at the end of. The head is a
       * binding ({@code $p.}), a field of the enclosing pattern's type ({@code ref.}
-@@ -344,22 +569,30 @@ public class DRLCompletionHelper {
+@@ -344,22 +666,30 @@ public class DRLCompletionHelper {
          if (typeReference) {
              List<Field> statics;
              List<String> staticMethods;
@@ -532,7 +653,7 @@ index 21eeb3c..b841238 100644
              if (hopType == null) {
                  return List.of();
              }
-@@ -454,7 +687,14 @@ public class DRLCompletionHelper {
+@@ -454,7 +784,14 @@ public class DRLCompletionHelper {
       */
      private static List<CompletionItem> staticItems(List<Field> staticFields, List<String> staticMethods) {
          List<CompletionItem> items = new ArrayList<>(fieldItems(staticFields));
@@ -548,7 +669,7 @@ index 21eeb3c..b841238 100644
              int paren = signature.indexOf('(');
              CompletionItem item = new CompletionItem();
              item.setLabel(paren < 0 ? signature : signature.substring(0, paren));
-@@ -479,7 +719,9 @@ public class DRLCompletionHelper {
+@@ -479,7 +816,9 @@ public class DRLCompletionHelper {
          if (fqcn == null) {
              return List.of();
          }
@@ -559,14 +680,115 @@ index 21eeb3c..b841238 100644
      }
  
      private static List<CompletionItem> fieldItems(List<Field> fields) {
+diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLHoverHelper.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLHoverHelper.java
+index 1a756c4f1a..09c2597673 100644
+--- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLHoverHelper.java
++++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLHoverHelper.java
+@@ -55,6 +55,79 @@ public final class DRLHoverHelper {
+      * Equivalent to {@link #hover(String, Position, ClassIndex, ClassMemberIndex, Path, Map)}
+      * with no open sibling buffers — sibling declares resolve from disk only.
+      */
++
++    /**
++     * Documentation for DRL built-in functions and operators that have no Java
++     * definition to jump to: name → { signature, body }. Surfaced as hover
++     * content (shift-K shows the accepted parameters) and as completion
++     * detail/documentation, since {@code modify} and friends otherwise look
++     * like undocumented keywords in the editor.
++     */
++    private static final Map<String, String[]> BUILTIN_DOCS = Map.ofEntries(
++            Map.entry("modify", new String[] {
++                "modify($fact) {\n  // statements\n}",
++                "Re-evaluates the patterns matching `$fact` after applying the statements "
++                + "in the block (setter calls and field assignments).\n\n"
++                + "**Parameters:**\n- `$fact` — a fact bound by a pattern in the `when` section" }),
++            Map.entry("insert", new String[] {
++                "insert($fact)",
++                "Asserts a new fact into working memory.\n\n"
++                + "**Parameters:**\n- `$fact` — the fact object to insert" }),
++            Map.entry("insertLogical", new String[] {
++                "insertLogical($fact)",
++                "Asserts a fact with truth-maintenance (TMS) support: the fact is "
++                + "removed automatically when this rule stops being true." }),
++            Map.entry("update", new String[] {
++                "update($fact)",
++                "Re-evaluates the patterns matching `$fact`. Use after mutating a fact "
++                + "outside a `modify` block so the rules see the new values." }),
++            Map.entry("retract", new String[] {
++                "retract($fact)",
++                "Removes a fact from working memory." }),
++            Map.entry("delete", new String[] {
++                "delete($fact)",
++                "Removes a fact from working memory (for a fact that was not asserted "
++                + "logically; see also `retract`)." }),
++            Map.entry("eval", new String[] {
++                "eval(expression)",
++                "Inline boolean expression in the `when` section that is not tied to "
++                + "a single pattern.\n\n"
++                + "**Parameters:**\n- `expression` — boolean expression over bound variables" }),
++            Map.entry("not", new String[] {
++                "not(pattern)",
++                "`when`-section operator: succeeds when no fact matching the pattern exists." }),
++            Map.entry("exists", new String[] {
++                "exists(pattern)",
++                "`when`-section operator: succeeds when at least one fact matches the pattern." }),
++            Map.entry("forall", new String[] {
++                "forall(basePattern, constraint)",
++                "`when`-section operator: succeeds when every fact matching the base "
++                + "pattern also satisfies the constraints." }),
++            Map.entry("accumulate", new String[] {
++                "accumulate(source, function)",
++                "Aggregates a value over matching facts, e.g. "
++                + "`$total : accumulate(Order(total > 10), sum(total))`." }),
++            Map.entry("collect", new String[] {
++                "collect(pattern)",
++                "Collects all facts matching the pattern into a `java.util.List` "
++                + "bound to the variable." }),
++            Map.entry("from", new String[] {
++                "Pattern(...) from expression",
++                "Uses the result of an expression (or an entry point) as the fact "
++                + "source for a pattern, e.g. `$x : Order() from $list`." }));
++
++    /** The one-line signature of a DRL built-in, or {@code null} if {@code name} is not one. */
++    public static String builtinSignature(String name) {
++        String[] doc = BUILTIN_DOCS.get(name);
++        return doc == null ? null : doc[0];
++    }
++
++    /** Full markdown documentation for a DRL built-in, or {@code null} if {@code name} is not one. */
++    public static String builtinDocumentation(String name) {
++        String[] doc = BUILTIN_DOCS.get(name);
++        return doc == null ? null : fencedHeader(doc[0]) + doc[1];
++    }
++
+     public static Hover hover(String text, Position position, ClassIndex classIndex,
+                               ClassMemberIndex memberIndex, Path documentPath) {
+         return hover(text, position, classIndex, memberIndex, documentPath, Map.of());
+@@ -164,7 +237,14 @@ public final class DRLHoverHelper {
+             return markdown(renderJavaType(word, fqcn, memberIndex));
+         }
+ 
+-        // 6. Documented function/query/global, last of all. The doc-comment
++        // 6. DRL built-in (modify/insert/update/...): there is no Java definition
++        //    to show, so describe the accepted parameters instead of nothing.
++        String builtin = builtinDocumentation(word);
++        if (builtin != null) {
++            return markdown(builtin);
++        }
++
++        // 7. Documented function/query/global, last of all. The doc-comment
+         //    parser maps names across the whole document with no position
+         //    scoping, so anything the position itself identifies — a binding, a
+         //    field, a type — describes itself first, and a doc comment answers
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLLintHelper.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLLintHelper.java
-index 921820f..e925dfc 100644
+index 921820f754..b8796ec33c 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLLintHelper.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/DRLLintHelper.java
-@@ -25,15 +25,19 @@ import java.util.Collection;
+@@ -25,15 +25,20 @@ import java.util.Collection;
  import java.util.Collections;
  import java.util.HashMap;
  import java.util.HashSet;
++import java.util.LinkedHashMap;
 +import java.util.LinkedHashSet;
  import java.util.List;
  import java.util.Map;
@@ -583,21 +805,23 @@ index 921820f..e925dfc 100644
  import org.eclipse.lsp4j.Diagnostic;
  import org.eclipse.lsp4j.DiagnosticSeverity;
  import org.eclipse.lsp4j.Position;
-@@ -57,6 +61,8 @@ import org.eclipse.lsp4j.TextEdit;
+@@ -57,6 +62,9 @@ import org.eclipse.lsp4j.TextEdit;
   *   drools.lsp.lint.missingSemicolon   = off | hint | info | warning | error
   *   drools.lsp.lint.unbalancedParens   = off | hint | info | warning | error
   *   drools.lsp.lint.unknownTypes       = off | hint | info | warning | error
 + *   drools.lsp.lint.unknownImports     = off | hint | info | warning | error
 + *   drools.lsp.lint.unknownMembers     = off | hint | info | warning | error
++ *   drools.lsp.lint.undefinedVariables = off | hint | info | warning | error
   *   drools.lsp.lint.mvelPropertyAccess = off | hint | info | warning | error
   * </pre>
   *
-@@ -80,11 +86,24 @@ public final class DRLLintHelper {
+@@ -80,11 +88,25 @@ public final class DRLLintHelper {
      private static final String PROP_MISSING_SEMICOLON    = "drools.lsp.lint.missingSemicolon";
      private static final String PROP_UNBALANCED_PARENS    = "drools.lsp.lint.unbalancedParens";
      private static final String PROP_UNKNOWN_TYPES        = "drools.lsp.lint.unknownTypes";
 +    private static final String PROP_UNKNOWN_IMPORTS      = "drools.lsp.lint.unknownImports";
 +    private static final String PROP_UNKNOWN_MEMBERS      = "drools.lsp.lint.unknownMembers";
++    private static final String PROP_UNDEFINED_VARIABLES  = "drools.lsp.lint.undefinedVariables";
      private static final String PROP_MVEL_PROPERTY_ACCESS = "drools.lsp.lint.mvelPropertyAccess";
  
      private static final int MAX_DIAGNOSTICS_PER_PASS = 20;
@@ -617,7 +841,7 @@ index 921820f..e925dfc 100644
      private static final Pattern THEN_END_BLOCK =
              Pattern.compile("(?is)\\bthen\\b(.*?)\\bend\\b");
      private static final Pattern THEN_NEW_TYPE =
-@@ -848,6 +867,531 @@ public final class DRLLintHelper {
+@@ -848,6 +870,1153 @@ public final class DRLLintHelper {
          return out;
      }
  
@@ -766,6 +990,606 @@ index 921820f..e925dfc 100644
 +        return out;
 +    }
 +
++
++    // ── LHS semantics: pattern fields, undefined variables ────────────────
++
++    private static final Pattern WHEN_WORD = Pattern.compile("(?is)\\bwhen\\b");
++    private static final Pattern THEN_WORD = Pattern.compile("(?is)\\bthen\\b");
++    private static final Pattern END_WORD = Pattern.compile("(?is)\\bend\\b");
++    private static final Pattern PATTERN_HEAD_LHS = Pattern.compile(
++            "(?:\\$(\\w+)\\s*:\\s*)?\\b((?:\\w+\\.)*[A-Z]\\w*)\\s*\\(");
++    private static final Pattern DOLLAR_VAR = Pattern.compile("\\$(\\w+)");
++    private static final Pattern BARE_BINDING_LHS = Pattern.compile(
++            "(?<![\\w.$])([A-Za-z_]\\w*)\\s*:\\s*([A-Z][\\w$.]*)\\s*\\(");
++    private static final Set<String> BARE_BINDING_KEYWORDS = Set.of(
++            "not", "exists", "forall", "eval", "from", "accumulate", "collect", "and", "or",
++            "when", "then", "rule", "query", "end", "dialect", "salience", "enabled",
++            "agenda-group", "activation-group", "no-loop", "auto-focus", "lock-on-active",
++            "date-effective", "date-expires", "import", "package", "global", "declare",
++            "function", "extends", "in", "contains", "matches", "memberOf");
++    private static final Set<String> LHS_SEGMENT_KEYWORDS = Set.of(
++            "not", "exists", "forall", "eval", "accumulate", "collect", "from", "and", "or",
++            "in", "contains", "matches", "memberOf", "true", "false", "null", "new", "this",
++            "super", "instanceof");
++
++    private static final class ChainSeg {
++        final String name;
++        final int start;
++        final int end;
++        final boolean call;
++        /** Number of arguments when {@link #call}, otherwise -1. */
++        final int argCount;
++
++        ChainSeg(String name, int start, int end, boolean call, int argCount) {
++            this.name = name;
++            this.start = start;
++            this.end = end;
++            this.call = call;
++            this.argCount = argCount;
++        }
++    }
++
++    private static final class ValidMembers {
++        final Set<String> fields;
++        final Map<String, String> fieldTypes;
++        final Set<String> methods;
++        /** Method name → signatures, for argument-count checks (empty for declared types). */
++        final Map<String, List<String>> methodSignatures;
++        final String simple;
++        final boolean declared;
++
++        ValidMembers(Set<String> fields, Map<String, String> fieldTypes, Set<String> methods,
++                     Map<String, List<String>> methodSignatures, String simple, boolean declared) {
++            this.fields = fields;
++            this.fieldTypes = fieldTypes;
++            this.methods = methods;
++            this.methodSignatures = methodSignatures;
++            this.simple = simple;
++            this.declared = declared;
++        }
++    }
++
++    /**
++     * LHS counterpart of {@link #lintUnknownMembers}: pattern constraints
++     * ({@code Order( otal >= 100 )}) are checked against the pattern type's
++     * fields/methods, {@code $var} chains in the LHS against their binding
++     * type, and every {@code $variable} used in a rule must be bound by that
++     * rule's {@code when} section (or, for queries, its parameter list). A
++     * binding written without the leading {@code $} ({@code order : Order(...)})
++     * is reported as well, since such a binding is not usable as {@code $order}
++     * later. Field checking needs a resolved classpath (same gating as the RHS
++     * pass); the variable checks are purely textual and always run.
++     */
++    public static List<Diagnostic> lintLhsSemantics(String text, DRL10Parser.CompilationUnitContext cu,
++                                                    Path documentPath, Map<Path, String> openFiles,
++                                                    ClassIndex classIndex, ClassMemberIndex memberIndex,
++                                                    boolean classpathResolved) {
++        if (text == null || text.isEmpty()) {
++            return Collections.emptyList();
++        }
++        DiagnosticSeverity memberSeverity = severityFor(PROP_UNKNOWN_MEMBERS);
++        DiagnosticSeverity varSeverity = severityFor(PROP_UNDEFINED_VARIABLES);
++        if (memberSeverity == null && varSeverity == null) {
++            return Collections.emptyList();
++        }
++        String sanitized = sanitize(text);
++        Map<String, DeclaredType> typeIndex;
++        try {
++            typeIndex = DRLWorkspaceTypeIndex.build(
++                    DRLDeclaredTypeParser.extractFromCompilationUnit(cu), documentPath, openFiles);
++        } catch (RuntimeException e) {
++            typeIndex = Map.of();
++        }
++        List<Diagnostic> out = new ArrayList<>();
++        Set<String> reported = new HashSet<>();
++
++        List<Integer> ruleStarts = new ArrayList<>();
++        Matcher rs = RULE_START.matcher(sanitized);
++        while (rs.find()) {
++            ruleStarts.add(rs.start());
++        }
++        for (int r = 0; r < ruleStarts.size() && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS; r++) {
++            int regionStart = ruleStarts.get(r);
++            int regionLimit = r + 1 < ruleStarts.size() ? ruleStarts.get(r + 1) : sanitized.length();
++            int regionEnd = regionLimit;
++            Matcher whenM = WHEN_WORD.matcher(sanitized).region(regionStart, regionLimit);
++            if (!whenM.find()) {
++                continue;
++            }
++            int whenContentStart = whenM.end();
++            int whenContentEnd = regionLimit;
++            Matcher thenM = THEN_WORD.matcher(sanitized).region(whenContentStart, regionLimit);
++            if (thenM.find()) {
++                whenContentEnd = thenM.start();
++            }
++            Matcher endM = END_WORD.matcher(sanitized).region(whenContentStart, regionLimit);
++            if (endM.find()) {
++                regionEnd = endM.end();
++            }
++            String whenText = sanitized.substring(whenContentStart, whenContentEnd);
++            Map<String, String> bindings = new HashMap<>(
++                    LhsBindingResolver.collect(whenText, typeIndex, AccumulateFunctionTypes.get()).types);
++            // Query parameters ($x in the header) are bindings too.
++            Matcher headerVars = DOLLAR_VAR.matcher(sanitized.substring(regionStart, whenM.start()));
++            while (headerVars.find()) {
++                bindings.putIfAbsent(headerVars.group(1), "");
++            }
++
++            Map<String, Integer> bareBindings = new LinkedHashMap<>();
++            if (varSeverity != null) {
++                lintBareBindings(sanitized, whenText, whenContentStart, varSeverity, out, reported, bareBindings);
++                Set<String> declared = new HashSet<>(bindings.keySet());
++                declared.addAll(bareBindings.keySet());
++                lintUndefinedVariables(sanitized, regionStart, regionEnd, whenContentStart, whenContentEnd,
++                        bindings, bareBindings, declared, varSeverity, out, reported);
++            }
++            if (memberSeverity != null && classpathResolved && memberIndex != null
++                    && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS) {
++                lintPatternFields(sanitized, text, whenText, whenContentStart, whenContentEnd,
++                        bindings, typeIndex, cu, classIndex, memberIndex, memberSeverity, out, reported);
++            }
++        }
++        return out;
++    }
++
++    private static void lintBareBindings(String sanitized, String whenText, int whenContentStart,
++                                         DiagnosticSeverity severity, List<Diagnostic> out,
++                                         Set<String> reported, Map<String, Integer> bareBindings) {
++        Matcher bm = BARE_BINDING_LHS.matcher(whenText);
++        while (bm.find()) {
++            String name = bm.group(1);
++            if (BARE_BINDING_KEYWORDS.contains(name.toLowerCase())) {
++                continue;
++            }
++            // Only a binding at a pattern-start position: start of the section,
++            // after '(' or ',', or after a pattern connective keyword.
++            int before = bm.start(1) - 1;
++            while (before >= 0 && Character.isWhitespace(whenText.charAt(before))) {
++                before--;
++            }
++            boolean atPatternStart = before < 0 || whenText.charAt(before) == '(' || whenText.charAt(before) == ',';
++            if (!atPatternStart) {
++                int wordEnd = before + 1;
++                int wordStart = wordEnd;
++                while (wordStart > 0 && Character.isJavaIdentifierPart(whenText.charAt(wordStart - 1))) {
++                    wordStart--;
++                }
++                String prevWord = whenText.substring(wordStart, wordEnd).toLowerCase();
++                atPatternStart = Set.of("not", "exists", "forall", "and", "or").contains(prevWord);
++            }
++            if (!atPatternStart) {
++                continue;
++            }
++            int absStart = whenContentStart + bm.start(1);
++            bareBindings.putIfAbsent(name, absStart);
++            if (reported.add("missing-dollar@" + absStart)) {
++                Diagnostic d = new Diagnostic();
++                d.setSeverity(severity);
++                d.setSource("drools-type");
++                d.setCode("missing-dollar-binding");
++                d.setRange(rangeOf(sanitized, absStart, absStart + name.length()));
++                d.setData("$" + name);
++                d.setMessage("Binding '" + name + "' should start with '$' (use '$" + name + "')");
++                out.add(d);
++            }
++        }
++    }
++
++    private static void lintUndefinedVariables(String sanitized, int regionStart, int regionEnd,
++                                               int whenContentStart, int whenContentEnd,
++                                               Map<String, String> bindings, Map<String, Integer> bareBindings,
++                                               Set<String> declared, DiagnosticSeverity severity,
++                                               List<Diagnostic> out, Set<String> reported) {
++        Set<String> reportedVars = new HashSet<>();
++        Matcher vm = DOLLAR_VAR.matcher(sanitized).region(regionStart, regionEnd);
++        while (vm.find() && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS) {
++            String name = vm.group(1);
++            if (vm.start() >= whenContentStart && vm.start() < whenContentEnd) {
++                int j = vm.end();
++                while (j < whenContentEnd && Character.isWhitespace(sanitized.charAt(j))) {
++                    j++;
++                }
++                if (j < whenContentEnd && sanitized.charAt(j) == ':') {
++                    continue; // declaration site ($x : ...)
++                }
++            }
++            if (bindings.containsKey(name) || !reportedVars.add(name)) {
++                continue;
++            }
++            Diagnostic d = new Diagnostic();
++            d.setSeverity(severity);
++            d.setSource("drools-type");
++            d.setCode("undefined-variable");
++            d.setRange(rangeOf(sanitized, vm.start(), vm.end()));
++            if (bareBindings.containsKey(name)) {
++                d.setMessage("Undefined variable '$" + name + "': '" + name + "' is bound without a '$' "
++                        + "prefix, so it cannot be referenced as '$" + name + "'");
++                d.setData("$" + name);
++            } else {
++                String suggestion = bestTypoSuggestion(name, declared);
++                String msg = "Undefined variable '$" + name + "'";
++                if (suggestion != null) {
++                    msg += ". Did you mean '$" + suggestion + "'?";
++                    d.setData("$" + suggestion);
++                } else {
++                    msg += ".";
++                }
++                d.setMessage(msg);
++            }
++            out.add(d);
++        }
++    }
++
++    private static void lintPatternFields(String sanitized, String text, String whenText,
++                                          int whenContentStart, int whenContentEnd,
++                                          Map<String, String> bindings,
++                                          Map<String, DeclaredType> typeIndex,
++                                          DRL10Parser.CompilationUnitContext cu,
++                                          ClassIndex classIndex, ClassMemberIndex memberIndex,
++                                          DiagnosticSeverity severity, List<Diagnostic> out,
++                                          Set<String> reported) {
++        Matcher pm = PATTERN_HEAD_LHS.matcher(whenText);
++        while (pm.find() && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS) {
++            String typeWord = pm.group(2);
++            String simple = simpleName(typeWord);
++            int openAbs = whenContentStart + pm.end() - 1;
++            int closeAbs = matchingParen(sanitized, openAbs);
++            if (closeAbs < 0 || closeAbs > whenContentEnd) {
++                continue;
++            }
++            ValidMembers vm = validMembersFor(typeWord, simple, typeIndex, cu, classIndex, memberIndex);
++            if (vm == null) {
++                continue;
++            }
++            checkConstraintSegments(sanitized, text, openAbs + 1, closeAbs, vm,
++                    typeIndex, cu, classIndex, memberIndex, severity, out, reported);
++        }
++        // $var chains inside constraints, e.g. $other.total > 5.
++        Matcher vm2 = DOLLAR_VAR.matcher(sanitized).region(whenContentStart, whenContentEnd);
++        while (vm2.find() && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS) {
++            int j = vm2.end();
++            while (j < whenContentEnd && Character.isWhitespace(sanitized.charAt(j))) {
++                j++;
++            }
++            if (j < whenContentEnd && sanitized.charAt(j) == ':') {
++                continue;
++            }
++            String boundType = bindings.get(vm2.group(1));
++            if (boundType == null || boundType.isEmpty()) {
++                continue;
++            }
++            ValidMembers vm = validMembersFor(boundType, simpleName(boundType),
++                    typeIndex, cu, classIndex, memberIndex);
++            if (vm == null) {
++                continue;
++            }
++            List<ChainSeg> segs = parseChain(sanitized, vm2.end(), whenContentEnd, true);
++            checkChainSegments(text, segs, 0, vm, typeIndex, cu, classIndex, memberIndex,
++                    severity, out, reported);
++        }
++    }
++
++    private static void checkConstraintSegments(String sanitized, String text, int bodyStart, int bodyEnd,
++                                                ValidMembers vm, Map<String, DeclaredType> typeIndex,
++                                                DRL10Parser.CompilationUnitContext cu,
++                                                ClassIndex classIndex, ClassMemberIndex memberIndex,
++                                                DiagnosticSeverity severity, List<Diagnostic> out,
++                                                Set<String> reported) {
++        int depth = 0;
++        int segStart = bodyStart;
++        for (int i = bodyStart; i <= bodyEnd; i++) {
++            boolean atEnd = i == bodyEnd;
++            char c = atEnd ? ','
++                    : sanitized.charAt(i);
++            if (!atEnd && c == '(') {
++                depth++;
++            } else if (!atEnd && c == ')') {
++                depth--;
++            }
++            if (atEnd || (c == ',' && depth == 0)) {
++                checkConstraintSegment(sanitized, text, segStart, i, vm, typeIndex, cu, classIndex,
++                        memberIndex, severity, out, reported);
++                segStart = i + 1;
++                if (out.size() >= MAX_UNKNOWN_TYPE_DIAGNOSTICS) {
++                    return;
++                }
++            }
++        }
++    }
++
++    private static void checkConstraintSegment(String sanitized, String text, int segStart, int segEnd,
++                                               ValidMembers vm, Map<String, DeclaredType> typeIndex,
++                                               DRL10Parser.CompilationUnitContext cu,
++                                               ClassIndex classIndex, ClassMemberIndex memberIndex,
++                                               DiagnosticSeverity severity, List<Diagnostic> out,
++                                               Set<String> reported) {
++        int s = segStart;
++        while (s < segEnd && Character.isWhitespace(sanitized.charAt(s))) {
++            s++;
++        }
++        if (s >= segEnd) {
++            return;
++        }
++        char first = sanitized.charAt(s);
++        if (first == '$' || Character.isUpperCase(first) || !Character.isJavaIdentifierStart(first)) {
++            return; // $var chains, nested patterns, literals: handled elsewhere or not fields
++        }
++        List<ChainSeg> segs = parseChain(sanitized, s, segEnd, false);
++        if (segs.isEmpty() || LHS_SEGMENT_KEYWORDS.contains(segs.get(0).name)) {
++            return;
++        }
++        checkChainSegments(text, segs, 0, vm, typeIndex, cu, classIndex, memberIndex,
++                severity, out, reported);
++    }
++
++    /** Parses {@code a.b().c} chains. With {@code leadingDot}, the chain starts at a '.' (after a $var). */
++    private static List<ChainSeg> parseChain(String text, int start, int limit, boolean leadingDot) {
++        List<ChainSeg> segs = new ArrayList<>();
++        int p = start;
++        while (p < limit) {
++            while (p < limit && Character.isWhitespace(text.charAt(p))) {
++                p++;
++            }
++            if (leadingDot || !segs.isEmpty()) {
++                if (p >= limit || text.charAt(p) != '.') {
++                    break;
++                }
++                p++;
++                while (p < limit && Character.isWhitespace(text.charAt(p))) {
++                    p++;
++                }
++            }
++            if (p >= limit || !Character.isJavaIdentifierStart(text.charAt(p))) {
++                break;
++            }
++            int nameStart = p;
++            while (p < limit && Character.isJavaIdentifierPart(text.charAt(p))) {
++                p++;
++            }
++            int nameEnd = p;
++            int q = p;
++            while (q < limit && Character.isWhitespace(text.charAt(q))) {
++                q++;
++            }
++            boolean call = q < limit && text.charAt(q) == '(';
++            int argCount = -1;
++            if (call) {
++                int close = matchingParen(text, q);
++                argCount = close < 0 ? -1 : argCountFromText(text, q, close);
++                p = close < 0 || close >= limit ? limit : close + 1;
++            }
++            segs.add(new ChainSeg(text.substring(nameStart, nameEnd), nameStart, nameEnd, call, argCount));
++        }
++        return segs;
++    }
++
++    private static void checkChainSegments(String text, List<ChainSeg> segs, int from, ValidMembers initial,
++                                           Map<String, DeclaredType> typeIndex,
++                                           DRL10Parser.CompilationUnitContext cu,
++                                           ClassIndex classIndex, ClassMemberIndex memberIndex,
++                                           DiagnosticSeverity severity, List<Diagnostic> out,
++                                           Set<String> reported) {
++        ValidMembers cur = initial;
++        for (int i = from; i < segs.size() && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS; i++) {
++            ChainSeg seg = segs.get(i);
++            boolean valid;
++            Set<String> pool;
++            if (cur.declared) {
++                valid = seg.call || cur.fields.contains(seg.name);
++                pool = cur.fields;
++            } else if (seg.call) {
++                valid = cur.methods.contains(seg.name);
++                pool = cur.methods;
++            } else {
++                valid = cur.fields.contains(seg.name) || cur.methods.contains(seg.name);
++                pool = new HashSet<>(cur.fields);
++                pool.addAll(cur.methods);
++            }
++            if (!valid) {
++                if (reported.add("lhs-member@" + seg.start)) {
++                    out.add(seg.call
++                            ? methodWarning(seg.name, cur.simple, rangeOf(text, seg.start, seg.end),
++                                    bestTypoSuggestion(seg.name, pool), severity)
++                            : memberWarning(seg.name, cur.simple, rangeOf(text, seg.start, seg.end),
++                                    bestTypoSuggestion(seg.name, pool), severity));
++                }
++                return;
++            }
++            if (seg.call && !cur.declared) {
++                List<String> candidates = cur.methodSignatures.get(seg.name);
++                if (candidates != null && seg.argCount >= 0 && !acceptsArgCount(candidates, seg.argCount)
++                        && reported.add("lhs-arity@" + seg.start)) {
++                    out.add(arityWarning(seg.name, cur.simple, rangeOf(text, seg.start, seg.end),
++                            seg.argCount, candidates, severity));
++                    return;
++                }
++            }
++            if (seg.call) {
++                return; // return type unknown; do not chase past a call
++            }
++            String nextType = cur.fieldTypes.get(seg.name);
++            if (nextType == null) {
++                return;
++            }
++            ValidMembers next = validMembersFor(nextType, simpleName(nextType),
++                    typeIndex, cu, classIndex, memberIndex);
++            if (next == null) {
++                return;
++            }
++            cur = next;
++        }
++    }
++
++    private static ValidMembers validMembersFor(String typeWord, String simple,
++                                                Map<String, DeclaredType> typeIndex,
++                                                DRL10Parser.CompilationUnitContext cu,
++                                                ClassIndex classIndex, ClassMemberIndex memberIndex) {
++        DeclaredType dt = typeIndex.get(simple);
++        if (dt != null) {
++            Map<String, String> fieldTypes = new HashMap<>();
++            if (dt.fields != null) {
++                for (Field f : dt.fields) {
++                    if (f != null && f.name != null) {
++                        fieldTypes.put(f.name, f.type);
++                    }
++                }
++            }
++            return new ValidMembers(declaredMemberNames(dt), fieldTypes, Set.of(), Map.of(), simple, true);
++        }
++        String fqcn = resolveTypeName(typeWord, cu, classIndex);
++        if (fqcn == null) {
++            return null;
++        }
++        List<Field> members = memberIndex.membersOf(fqcn);
++        List<String> signatures = memberIndex.instanceMethodsOf(fqcn);
++        Set<String> methods = methodNames(signatures);
++        methods.addAll(OBJECT_METHODS);
++        if (members.isEmpty() && memberIndex.memberNames(fqcn) == null
++                && methods.size() <= OBJECT_METHODS.size()) {
++            return null; // cannot load the type: verifying would be guessing
++        }
++        Set<String> fields = new HashSet<>();
++        Map<String, String> fieldTypes = new HashMap<>();
++        for (Field f : members) {
++            if (f != null && f.name != null) {
++                fields.add(f.name);
++                fieldTypes.put(f.name, f.type);
++            }
++        }
++        return new ValidMembers(fields, fieldTypes, methods, signaturesByName(signatures), simpleName(fqcn), false);
++    }
++
++
++    private static Map<String, List<String>> signaturesByName(List<String> signatures) {
++        Map<String, List<String>> byName = new HashMap<>();
++        for (String signature : signatures) {
++            int paren = signature.indexOf('(');
++            if (paren > 0) {
++                byName.computeIfAbsent(signature.substring(0, paren), k -> new ArrayList<>()).add(signature);
++            }
++        }
++        return byName;
++    }
++
++    /** Whether any candidate signature accepts {@code argCount} arguments (varargs accept any count from params-1 up). */
++    private static boolean acceptsArgCount(List<String> candidates, int argCount) {
++        for (String signature : candidates) {
++            int open = signature.indexOf('(');
++            int close = signature.lastIndexOf(')');
++            if (open < 0 || close <= open) {
++                continue;
++            }
++            String params = signature.substring(open + 1, close).trim();
++            if (params.isEmpty()) {
++                if (argCount == 0) {
++                    return true;
++                }
++                continue;
++            }
++            List<String> parts = splitTopLevel(params);
++            boolean varargs = parts.get(parts.size() - 1).trim().endsWith("...");
++            if (varargs ? argCount >= parts.size() - 1 : argCount == parts.size()) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static List<String> splitTopLevel(String params) {
++        List<String> parts = new ArrayList<>();
++        int depth = 0;
++        int start = 0;
++        for (int i = 0; i < params.length(); i++) {
++            char c = params.charAt(i);
++            if (c == '(' || c == '<' || c == '[') {
++                depth++;
++            } else if (c == ')' || c == '>' || c == ']') {
++                depth--;
++            } else if (c == ',' && depth == 0) {
++                parts.add(params.substring(start, i));
++                start = i + 1;
++            }
++        }
++        parts.add(params.substring(start));
++        return parts;
++    }
++
++    private static Diagnostic arityWarning(String method, String container, Range range, int argCount,
++                                           List<String> candidates, DiagnosticSeverity severity) {
++        Diagnostic d = new Diagnostic();
++        d.setSeverity(severity);
++        d.setSource("drools-type");
++        d.setCode("wrong-argument-count");
++        d.setRange(range);
++        d.setMessage("Method '" + method + "' on type '" + container + "' does not accept "
++                + argCount + " argument(s) (available: " + String.join(", ", candidates) + ")");
++        return d;
++    }
++
++    private static int argCountFromTokens(List<Token> tokens, int openIdx, int closeIdx) {
++        int commas = 0;
++        int depth = 0;
++        boolean hasArg = false;
++        for (int i = openIdx + 1; i < closeIdx; i++) {
++            int t = tokens.get(i).getType();
++            if (t == JavaLexer.LPAREN || t == JavaLexer.LBRACE || t == JavaLexer.LBRACK) {
++                depth++;
++                hasArg = true;
++            } else if (t == JavaLexer.RPAREN || t == JavaLexer.RBRACE || t == JavaLexer.RBRACK) {
++                depth--;
++                hasArg = true;
++            } else if (t == JavaLexer.COMMA) {
++                if (depth == 0) {
++                    commas++;
++                }
++                hasArg = true;
++            } else {
++                hasArg = true;
++            }
++        }
++        return hasArg ? commas + 1 : 0;
++    }
++
++    private static int argCountFromText(String text, int openIdx, int closeIdx) {
++        int commas = 0;
++        int depth = 0;
++        boolean hasArg = false;
++        for (int i = openIdx + 1; i < closeIdx; i++) {
++            char c = text.charAt(i);
++            if (c == '(' || c == '{' || c == '[') {
++                depth++;
++                hasArg = true;
++            } else if (c == ')' || c == '}' || c == ']') {
++                depth--;
++                hasArg = true;
++            } else if (c == ',') {
++                if (depth == 0) {
++                    commas++;
++                }
++                hasArg = true;
++            } else if (!Character.isWhitespace(c)) {
++                hasArg = true;
++            }
++        }
++        return hasArg ? commas + 1 : 0;
++    }
++
++    private static int matchingParen(String text, int openIdx) {
++        int depth = 0;
++        for (int i = openIdx; i < text.length(); i++) {
++            char c = text.charAt(i);
++            if (c == '(') {
++                depth++;
++            } else if (c == ')') {
++                depth--;
++                if (depth == 0) {
++                    return i;
++                }
++            }
++        }
++        return -1;
++    }
++
 +    private static int lastRuleStart(String sanitized, int before) {
 +        Matcher matcher = RULE_START.matcher(sanitized);
 +        matcher.region(0, Math.max(0, Math.min(before, sanitized.length())));
@@ -828,15 +1652,17 @@ index 921820f..e925dfc 100644
 +            String name = token.getText();
 +            i++;
 +            boolean call = false;
++            int argCount = -1;
 +            if (i < tokens.size() && tokens.get(i).getType() == JavaLexer.LPAREN) {
 +                call = true;
 +                int close = matchingToken(tokens, i, JavaLexer.LPAREN, JavaLexer.RPAREN);
 +                if (close < 0) {
 +                    return null;
 +                }
++                argCount = argCountFromTokens(tokens, i, close);
 +                i = close + 1;
 +            }
-+            segments.add(new Segment(name, call, token));
++            segments.add(new Segment(name, call, token, argCount));
 +            if (i < tokens.size() && tokens.get(i).getType() == JavaLexer.DOT) {
 +                i++;
 +                continue;
@@ -909,17 +1735,24 @@ index 921820f..e925dfc 100644
 +                return; // classpath/source gap: cannot verify safely
 +            }
 +            if (segment.call) {
-+                Set<String> methods = methodNames(staticContext
++                List<String> signatures = staticContext
 +                        ? memberIndex.staticMethodsOf(currentType)
-+                        : memberIndex.instanceMethodsOf(currentType));
++                        : memberIndex.instanceMethodsOf(currentType);
++                Set<String> methods = methodNames(signatures);
 +                if (!staticContext) {
 +                    methods.addAll(OBJECT_METHODS);
 +                }
++                Range range = rangeOf(text, base + segment.token.getStartIndex(),
++                        base + segment.token.getStopIndex() + 1);
 +                if (!methods.contains(segment.name)) {
-+                    out.add(methodWarning(segment.name, simpleName(currentType),
-+                            rangeOf(text, base + segment.token.getStartIndex(),
-+                                    base + segment.token.getStopIndex() + 1),
++                    out.add(methodWarning(segment.name, simpleName(currentType), range,
 +                            bestTypoSuggestion(segment.name, methods), severity));
++                } else {
++                    List<String> candidates = signaturesByName(signatures).get(segment.name);
++                    if (candidates != null && !acceptsArgCount(candidates, segment.argCount)) {
++                        out.add(arityWarning(segment.name, simpleName(currentType), range,
++                                segment.argCount, candidates, severity));
++                    }
 +                }
 +                return; // return type is unknown; do not chase past a call
 +            }
@@ -996,8 +1829,10 @@ index 921820f..e925dfc 100644
 +            if (closeBrace < 0) {
 +                continue;
 +            }
-+            Set<String> methods = methodNames(memberIndex.instanceMethodsOf(fqcn));
++            List<String> signatures = memberIndex.instanceMethodsOf(fqcn);
++            Set<String> methods = methodNames(signatures);
 +            methods.addAll(OBJECT_METHODS);
++            Map<String, List<String>> sigsByName = signaturesByName(signatures);
 +            for (int j = brace + 1; j < closeBrace && out.size() < MAX_UNKNOWN_TYPE_DIAGNOSTICS; j++) {
 +                Token method = tokens.get(j);
 +                if (method.getType() != JavaLexer.IDENTIFIER) {
@@ -1014,11 +1849,19 @@ index 921820f..e925dfc 100644
 +                if (RHS_DRL_FUNCTIONS.contains(method.getText())) {
 +                    continue;
 +                }
++                Range range = rangeOf(text, base + method.getStartIndex(),
++                        base + method.getStopIndex() + 1);
 +                if (!methods.contains(method.getText())) {
-+                    out.add(methodWarning(method.getText(), simpleName(fqcn),
-+                            rangeOf(text, base + method.getStartIndex(),
-+                                    base + method.getStopIndex() + 1),
++                    out.add(methodWarning(method.getText(), simpleName(fqcn), range,
 +                            bestTypoSuggestion(method.getText(), methods), severity));
++                } else {
++                    int close = matchingToken(tokens, j + 1, JavaLexer.LPAREN, JavaLexer.RPAREN);
++                    int argCount = close < 0 ? -1 : argCountFromTokens(tokens, j + 1, close);
++                    List<String> candidates = sigsByName.get(method.getText());
++                    if (candidates != null && argCount >= 0 && !acceptsArgCount(candidates, argCount)) {
++                        out.add(arityWarning(method.getText(), simpleName(fqcn), range,
++                                argCount, candidates, severity));
++                    }
 +                }
 +            }
 +            i = closeBrace;
@@ -1099,11 +1942,14 @@ index 921820f..e925dfc 100644
 +        final String name;
 +        final boolean call;
 +        final Token token;
++        /** Number of arguments when {@link #call}, otherwise -1. */
++        final int argCount;
 +
-+        Segment(String name, boolean call, Token token) {
++        Segment(String name, boolean call, Token token, int argCount) {
 +            this.name = name;
 +            this.call = call;
 +            this.token = token;
++            this.argCount = argCount;
 +        }
 +    }
 +
@@ -1150,7 +1996,7 @@ index 921820f..e925dfc 100644
      private static void collectPatternTypes(ParseTree node, DRL10Parser.CompilationUnitContext cu,
                                              Set<String> known, Set<String> suggestions,
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaMemberSource.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaMemberSource.java
-index 59508fc..474cc97 100644
+index 59508fc0c3..474cc97934 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaMemberSource.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaMemberSource.java
 @@ -58,4 +58,35 @@ public interface JavaMemberSource {
@@ -1190,7 +2036,7 @@ index 59508fc..474cc97 100644
 +    }
  }
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceType.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceType.java
-index cfa34bf..b4f0203 100644
+index cfa34bfe2b..b4f02033c2 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceType.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceType.java
 @@ -49,6 +49,13 @@ public final class JavaSourceType {
@@ -1226,7 +2072,7 @@ index cfa34bf..b4f0203 100644
          this.declColumn = declColumn;
      }
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeIndex.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeIndex.java
-index 1cb8ab7..5d0aff5 100644
+index 1cb8ab77e8..5d0aff5d2d 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeIndex.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeIndex.java
 @@ -295,6 +295,65 @@ public final class JavaSourceTypeIndex implements JavaMemberSource {
@@ -1296,7 +2142,7 @@ index 1cb8ab7..5d0aff5 100644
       * Returns {@code type}'s own members followed by those of its ancestors,
       * walked through {@code extendsSimpleName} within this index only, so a
 diff --git a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeParser.java b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeParser.java
-index 9bc0ac5..1fd4962 100644
+index 9bc0ac5926..1fd4962454 100644
 --- a/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeParser.java
 +++ b/packages/drools-lsp/drools-completion/src/main/java/org/drools/completion/JavaSourceTypeParser.java
 @@ -128,16 +128,17 @@ public final class JavaSourceTypeParser {
@@ -1446,11 +2292,276 @@ index 9bc0ac5..1fd4962 100644
              String property = getterPropertyOf(body.typeTypeOrVoid(), body.identifier(), body.formalParameters());
              if (property != null) {
                  gettersOut.add(new Field(property,
+diff --git a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLCompletionHelperTest.java b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLCompletionHelperTest.java
+index 9da83fcb0b..211870ad72 100644
+--- a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLCompletionHelperTest.java
++++ b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLCompletionHelperTest.java
+@@ -360,6 +360,83 @@ class DRLCompletionHelperTest {
+         assertThat(fieldLabels).contains("name", "friendly", "legs");
+     }
+ 
++
++    @Test
++    void commaThenCaretOffersNextConstraintFields() {
++        String text = """
++                package demo;
++
++                import org.drools.completion.fixtures.Pet;
++
++                rule R
++                  when
++                    Pet( legs > 2,  )
++                  then
++                end
++                """;
++
++        ClassMemberIndex memberIndex = new ClassMemberIndex(getClass().getClassLoader());
++        Position caretPosition = new Position(6, 19); // right after ", "
++        List<CompletionItem> result = DRLCompletionHelper.getCompletionItems(
++                text, caretPosition, getLanguageClient(), ClassIndex.empty(), memberIndex);
++
++        List<String> fieldLabels = result.stream()
++                .filter(item -> item.getKind() == CompletionItemKind.Field)
++                .map(CompletionItem::getLabel)
++                .toList();
++        assertThat(fieldLabels).contains("name", "friendly", "legs");
++    }
++
++    @Test
++    void recordAccessorIsDedupedToThePropertyInWhenSection() {
++        String text = """
++                package demo;
++
++                import org.drools.completion.fixtures.Point;
++
++                rule R
++                  when
++                    Point(  )
++                  then
++                end
++                """;
++
++        ClassMemberIndex memberIndex = new ClassMemberIndex(getClass().getClassLoader());
++        Position caretPosition = new Position(6, 11);
++        List<CompletionItem> result = DRLCompletionHelper.getCompletionItems(
++                text, caretPosition, getLanguageClient(), ClassIndex.empty(), memberIndex);
++
++        List<CompletionItem> xItems = result.stream().filter(i -> "x".equals(i.getLabel())).toList();
++        assertThat(xItems).hasSize(1);
++        assertThat(xItems.get(0).getKind()).isEqualTo(CompletionItemKind.Field);
++    }
++
++    @Test
++    void recordAccessorIsDedupedToTheMethodInThenSection() {
++        String text = """
++                package demo;
++
++                import org.drools.completion.fixtures.Point;
++
++                rule R
++                  when
++                    $p : Point( x > 0 )
++                  then
++                    $p.
++                end
++                """;
++
++        ClassMemberIndex memberIndex = new ClassMemberIndex(getClass().getClassLoader());
++        Position caretPosition = new Position(8, 7); // right after "$p."
++        List<CompletionItem> result = DRLCompletionHelper.getCompletionItems(
++                text, caretPosition, getLanguageClient(), ClassIndex.empty(), memberIndex);
++
++        List<CompletionItem> xItems = result.stream().filter(i -> "x".equals(i.getLabel())).toList();
++        assertThat(xItems).hasSize(1);
++        assertThat(xItems.get(0).getKind()).isEqualTo(CompletionItemKind.Method);
++    }
++
++
+     @Test
+     void fieldCompletionWithCaretRightAfterOpeningParen() {
+         String text = """
+diff --git a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLHoverHelperTest.java b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLHoverHelperTest.java
+index 69e2d00e19..b051ada2b8 100644
+--- a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLHoverHelperTest.java
++++ b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLHoverHelperTest.java
+@@ -49,6 +49,17 @@ class DRLHoverHelperTest {
+             end
+             """;
+ 
++
++    @Test
++    void hoverOnModifyShowsItsParameters() {
++        String drl = "package demo;\n"
++                + "rule R\n  when\n    Order( discounts > 5 )\n"
++                + "  then\n    modify($o) { setDiscounts(5); }\nend\n";
++        String md = content(DRLHoverHelper.hover(drl, caretIn(drl, "modify"),
++                ClassIndex.empty(), reflecting(), null));
++        assertThat(md).contains("modify($fact)").contains("$fact");
++    }
++
+     private static String content(Hover hover) {
+         assertThat(hover).isNotNull();
+         return hover.getContents().getRight().getValue();
+diff --git a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLLintHelperTest.java b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLLintHelperTest.java
+index b98f0f2d51..4b8e78a2f2 100644
+--- a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLLintHelperTest.java
++++ b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/DRLLintHelperTest.java
+@@ -65,6 +65,121 @@ class DRLLintHelperTest {
+                 memberIndex, true)).isEmpty();
+     }
+ 
++
++    // ── LHS semantics: pattern fields + undefined variables ───────────────
++
++    private ClassMemberIndex lhsMemberIndex(Path dir) throws Exception {
++        Path src = dir.resolve("src/main/java/com/example");
++        Files.createDirectories(src);
++        Files.writeString(src.resolve("Order.java"),
++                "package com.example;\n"
++                + "public class Order {\n"
++                + "  private String name;\n"
++                + "  private int discounts;\n"
++                + "  public String getName() { return name; }\n"
++                + "  public int getDiscounts() { return discounts; }\n"
++                + "}\n");
++        ClassMemberIndex memberIndex = ClassMemberIndex.of(Set.of());
++        memberIndex.setSourceFallback(
++                JavaSourceTypeIndex.build(Set.of(dir.resolve("src/main/java")), List.of()));
++        return memberIndex;
++    }
++
++    private List<Diagnostic> lintLhs(String text, ClassMemberIndex memberIndex) {
++        return DRLLintHelper.lintLhsSemantics(text, ParsedDrl.of(text).compilationUnit, null, Map.of(),
++                ClassIndex.of(Map.of("Order", List.of("com.example.Order"))), memberIndex, true);
++    }
++
++    @Test
++    void unknownPatternFieldIsReported(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( otal >= 100 )\n"
++                + "  then\n    System.out.println($o);\nend\n";
++        List<Diagnostic> diags = lintLhs(text, lhsMemberIndex(dir));
++        assertThat(diags).hasSize(1);
++        assertThat(diags.get(0).getCode().getLeft()).isEqualTo("unknown-member");
++        assertThat(diags.get(0).getMessage()).contains("'otal' is not a member of 'Order'");
++    }
++
++    @Test
++    void validPatternFieldsAreNotReported(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( discounts >= 5, name == \"x\" )\n"
++                + "  then\n    System.out.println($o);\nend\n";
++        assertThat(lintLhs(text, lhsMemberIndex(dir))).isEmpty();
++    }
++
++    @Test
++    void undefinedVariableIsReportedWithSuggestion(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $order : Order( discounts > 5 )\n"
++                + "  then\n    System.out.println($orde);\nend\n";
++        List<Diagnostic> diags = lintLhs(text, lhsMemberIndex(dir));
++        assertThat(diags).hasSize(1);
++        assertThat(diags.get(0).getCode().getLeft()).isEqualTo("undefined-variable");
++        assertThat(diags.get(0).getMessage()).contains("$orde").contains("$order");
++    }
++
++    @Test
++    void bareBindingIsReported(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    order : Order( discounts > 5 )\n"
++                + "  then\n    System.out.println($order);\nend\n";
++        List<Diagnostic> diags = lintLhs(text, lhsMemberIndex(dir));
++        assertThat(diags).extracting(d -> d.getCode() == null ? null : d.getCode().getLeft())
++                .containsExactly("missing-dollar-binding", "undefined-variable");
++    }
++
++
++    @Test
++    void wrongArgumentCountIsReportedOnRhs(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( discounts > 5 )\n"
++                + "  then\n    System.out.println($o.getDiscounts(5));\nend\n";
++        List<Diagnostic> diags = DRLLintHelper.lintUnknownMembers(text,
++                ParsedDrl.of(text).compilationUnit, null, Map.of(),
++                ClassIndex.of(Map.of("Order", List.of("com.example.Order"))),
++                lhsMemberIndex(dir), true);
++        assertThat(diags).hasSize(1);
++        assertThat(diags.get(0).getCode().getLeft()).isEqualTo("wrong-argument-count");
++        assertThat(diags.get(0).getMessage()).contains("getDiscounts").contains("does not accept 1 argument");
++    }
++
++    @Test
++    void correctArgumentCountIsNotReported(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( discounts > 5 )\n"
++                + "  then\n    System.out.println($o.getDiscounts());\n"
++                + "    modify($o) { getDiscounts(); }\nend\n";
++        assertThat(DRLLintHelper.lintUnknownMembers(text,
++                ParsedDrl.of(text).compilationUnit, null, Map.of(),
++                ClassIndex.of(Map.of("Order", List.of("com.example.Order"))),
++                lhsMemberIndex(dir), true)).isEmpty();
++    }
++
++    @Test
++    void wrongArgumentCountInModifyBlockIsReported(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( discounts > 5 )\n"
++                + "  then\n    modify($o) { getDiscounts(5); }\nend\n";
++        List<Diagnostic> diags = DRLLintHelper.lintUnknownMembers(text,
++                ParsedDrl.of(text).compilationUnit, null, Map.of(),
++                ClassIndex.of(Map.of("Order", List.of("com.example.Order"))),
++                lhsMemberIndex(dir), true);
++        assertThat(diags).hasSize(1);
++        assertThat(diags.get(0).getCode().getLeft()).isEqualTo("wrong-argument-count");
++    }
++
++    @Test
++    void wrongArgumentCountIsReportedOnLhs(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
++        String text = "package demo;\nimport com.example.Order;\n"
++                + "rule R\n  when\n    $o : Order( getDiscounts(5) > 0 )\n"
++                + "  then\n    System.out.println($o);\nend\n";
++        List<Diagnostic> diags = lintLhs(text, lhsMemberIndex(dir));
++        assertThat(diags).hasSize(1);
++        assertThat(diags.get(0).getCode().getLeft()).isEqualTo("wrong-argument-count");
++    }
++
+     @AfterEach
+     void clearLintProperties() {
+         System.clearProperty("drools.lsp.lint.missingEnd");
+@@ -73,6 +188,8 @@ class DRLLintHelperTest {
+         System.clearProperty("drools.lsp.lint.unbalancedParens");
+         System.clearProperty("drools.lsp.lint.unknownTypes");
+         System.clearProperty("drools.lsp.lint.mvelPropertyAccess");
++        System.clearProperty("drools.lsp.lint.unknownMembers");
++        System.clearProperty("drools.lsp.lint.undefinedVariables");
+     }
+ 
+     // Sibling-import tests pin the active resolver to same-directory grouping so
+diff --git a/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/fixtures/Point.java b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/fixtures/Point.java
+new file mode 100644
+index 0000000000..23bad08ba7
+--- /dev/null
++++ b/packages/drools-lsp/drools-completion/src/test/java/org/drools/completion/fixtures/Point.java
+@@ -0,0 +1,5 @@
++package org.drools.completion.fixtures;
++
++/** Record fixture: components surface as both a property and an accessor method. */
++public record Point(int x, int y) {
++}
 diff --git a/packages/drools-lsp/drools-lsp-server/src/main/java/org/drools/lsp/server/DroolsLspDocumentService.java b/packages/drools-lsp/drools-lsp-server/src/main/java/org/drools/lsp/server/DroolsLspDocumentService.java
-index 20e0fa6..b23fb73 100644
+index 20e0fa6f9e..e486262313 100644
 --- a/packages/drools-lsp/drools-lsp-server/src/main/java/org/drools/lsp/server/DroolsLspDocumentService.java
 +++ b/packages/drools-lsp/drools-lsp-server/src/main/java/org/drools/lsp/server/DroolsLspDocumentService.java
-@@ -266,9 +266,19 @@ public class DroolsLspDocumentService implements TextDocumentService {
+@@ -68,6 +68,8 @@ import org.eclipse.lsp4j.DefinitionParams;
+ import org.eclipse.lsp4j.Diagnostic;
+ import org.eclipse.lsp4j.Location;
+ import org.eclipse.lsp4j.LocationLink;
++import org.eclipse.lsp4j.MarkupContent;
++import org.eclipse.lsp4j.MarkupKind;
+ import org.eclipse.lsp4j.DidChangeTextDocumentParams;
+ import org.eclipse.lsp4j.DidCloseTextDocumentParams;
+ import org.eclipse.lsp4j.DidOpenTextDocumentParams;
+@@ -266,9 +268,22 @@ public class DroolsLspDocumentService implements TextDocumentService {
          // non-empty: source-derived names land in that index before Maven has
          // resolved anything, and judging a dependency type unknown on that basis
          // reports every one of them as a typo until the build catches up.
@@ -1469,12 +2580,35 @@ index 20e0fa6..b23fb73 100644
 +        diagnostics.addAll(DRLLintHelper.lintUnknownMembers(
 +                text, parsed.compilationUnit, documentPath, openSiblings(documentPath),
 +                classIndex, classMemberIndex, classpathResolved));
++        diagnostics.addAll(DRLLintHelper.lintLhsSemantics(
++                text, parsed.compilationUnit, documentPath, openSiblings(documentPath),
++                classIndex, classMemberIndex, classpathResolved));
 +        return diagnostics;
      }
  
      @Override
+@@ -308,6 +323,19 @@ public class DroolsLspDocumentService implements TextDocumentService {
+         Path documentPath = toPath(uri);
+         List<CompletionItem> completionItems = DRLCompletionHelper.getCompletionItems(text, caretPosition, server.getClient(), classIndex, classMemberIndex, documentPath, openSiblings(documentPath));
+ 
++        // DRL built-ins (modify/insert/...) have no Java definition, so teach
++        // their completion items the signature/documentation instead of leaving
++        // them as bare keywords.
++        for (CompletionItem item : completionItems) {
++            String doc = DRLHoverHelper.builtinDocumentation(item.getLabel());
++            if (doc != null) {
++                if (item.getDetail() == null || item.getDetail().isBlank()) {
++                    item.setDetail(DRLHoverHelper.builtinSignature(item.getLabel()));
++                }
++                item.setDocumentation(Either.forRight(new MarkupContent(MarkupKind.MARKDOWN, doc)));
++            }
++        }
++
+         logger.fine("Position=" + caretPosition);
+         logger.fine("completionItems = " + completionItems);
+ 
 diff --git a/packages/drools-lsp/pom.xml b/packages/drools-lsp/pom.xml
-index c19249d..ca350f1 100644
+index c19249d259..ca350f1822 100644
 --- a/packages/drools-lsp/pom.xml
 +++ b/packages/drools-lsp/pom.xml
 @@ -35,6 +35,18 @@
