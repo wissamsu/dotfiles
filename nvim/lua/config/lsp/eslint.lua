@@ -24,7 +24,9 @@ vim.lsp.config('eslint', {
     run = 'onType',
     onIgnoredFiles = 'off',
     options = {},
-    codeActionOnSave = { enable = true, mode = 'all' },
+    -- Prettier (options.lua) is the single formatter on save for web files;
+    -- eslint fix-on-save would format/edit the same buffer a second time.
+    codeActionOnSave = { enable = false },
     codeAction = { showDocumentation = { enable = true } },
     nodePath = '',
     workingDirectory = { mode = 'location' },

@@ -288,40 +288,5 @@ vim.api.nvim_create_autocmd('LspAttach', {
 
 
 
-vim.api.nvim_create_autocmd('LspAttach', {
-  group = vim.api.nvim_create_augroup('LspFormatOnSave', { clear = true }),
-  callback = function(args)
-    local bufnr = args.buf
-    local group = vim.api.nvim_create_augroup('LspFormat' .. bufnr, { clear = true })
-
-    vim.api.nvim_create_autocmd('BufWritePost', {
-      group = group,
-      buffer = bufnr,
-      callback = function()
-        if not vim.b[bufnr]._save_had_changes then return end
-        local client = vim.lsp.get_clients({
-          bufnr = bufnr,
-          method = 'textDocument/formatting',
-        })[1]
-        if not client or client.name == 'clangd' or client.name == 'jdtls' then return end
-        local tick = vim.api.nvim_buf_get_changedtick(bufnr)
-
-        local params = vim.lsp.util.make_formatting_params()
-        params.textDocument = vim.lsp.util.make_text_document_params(bufnr)
-
-        client:request('textDocument/formatting', params, function(err, edits)
-          if err or not edits or #edits == 0 then return end
-          if not vim.api.nvim_buf_is_valid(bufnr) then return end
-          if vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then return end
-
-          vim.api.nvim_buf_call(bufnr, function()
-            local view = vim.fn.winsaveview()
-            vim.lsp.util.apply_text_edits(edits, bufnr, client.offset_encoding)
-            vim.fn.winrestview(view)
-            vim.cmd('silent noautocmd write')
-          end)
-        end, bufnr)
-      end,
-    })
-  end,
-})
+-- The generic LSP format-on-save handler lives in config.lsp (it must exist
+-- before any C/C++ buffer is opened, not only after clangd loads).

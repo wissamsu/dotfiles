@@ -58,8 +58,12 @@ local function groovyfmt_command()
 	return groovyfmt_cmd ~= "" and groovyfmt_cmd or nil
 end
 
+local groovyfmt_pending = {}
 local function format_groovy(bufnr)
 	if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+		return
+	end
+	if groovyfmt_pending[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then
 		return
 	end
 	local command = groovyfmt_command()
@@ -70,29 +74,39 @@ local function format_groovy(bufnr)
 	if name == "" then
 		return
 	end
+	groovyfmt_pending[bufnr] = true
+	local tick = vim.api.nvim_buf_get_changedtick(bufnr)
 	local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
 	local cmd = { command, "--stdin", "--stdin-filepath", vim.fs.normalize(name) }
-	local ok, result = pcall(function()
-		return vim.system(cmd, { stdin = text, text = true }):wait(2000)
-	end)
-	if not ok or result.code ~= 0 or not result.stdout or result.stdout == "" then
-		return
-	end
-	if result.stdout == text then
-		return
-	end
-	local lines = vim.split(result.stdout, "\n", { plain = true })
-	if lines[#lines] == "" then
-		table.remove(lines)
-	end
-	vim.api.nvim_buf_call(bufnr, function()
-		local view = vim.fn.winsaveview()
-		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-		vim.fn.winrestview(view)
-	end)
+	vim.system(
+		cmd,
+		{ stdin = text, text = true },
+		vim.schedule_wrap(function(result)
+			groovyfmt_pending[bufnr] = nil
+			if result.code ~= 0 or not result.stdout or result.stdout == "" then
+				return
+			end
+			if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then
+				return
+			end
+			if result.stdout == text then
+				return
+			end
+			local lines = vim.split(result.stdout, "\n", { plain = true })
+			if lines[#lines] == "" then
+				table.remove(lines)
+			end
+			vim.api.nvim_buf_call(bufnr, function()
+				local view = vim.fn.winsaveview()
+				vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+				vim.fn.winrestview(view)
+				vim.cmd("silent noautocmd write")
+			end)
+		end)
+	)
 end
 
-vim.api.nvim_create_autocmd("BufWritePre", {
+vim.api.nvim_create_autocmd("BufWritePost", {
 	group = vim.api.nvim_create_augroup("GroovyFormatOnSave", { clear = true }),
 	pattern = {
 		"*.groovy",
@@ -108,13 +122,15 @@ vim.api.nvim_create_autocmd("BufWritePre", {
 		"*_Jenkinsfile",
 	},
 	callback = function(args)
+		if not vim.b[args.buf]._save_had_changes then
+			return
+		end
 		format_groovy(args.buf)
 	end,
 })
--- Web formatting via Prettier (no conform.nvim): prefer prettierd, which
--- delegates to the project-local prettier (version + plugins); fall back to
--- Mason's prettier, which still resolves the project .prettierrc by filepath.
 local mason_bin_dir = vim.fn.stdpath("data") .. "/mason/bin/"
+
+local prettier_project_cache = {}
 
 local function project_has_prettier(bufnr)
 	local name = vim.api.nvim_buf_get_name(bufnr)
@@ -127,22 +143,36 @@ local function project_has_prettier(bufnr)
 		return false
 	end
 	local root = vim.fs.dirname(pkg)
+	local cached = prettier_project_cache[root]
+	if cached ~= nil then
+		return cached
+	end
+	local result = false
 	for _, entry in ipairs(vim.fn.readdir(root)) do
 		if entry:match("^%.prettierrc") or entry:match("^prettier%.config%.") then
-			return true
+			result = true
+			break
 		end
 	end
-	local f = io.open(pkg)
-	if not f then
-		return false
+	if not result then
+		local f = io.open(pkg)
+		if f then
+			local text = f:read("*a")
+			f:close()
+			result = text ~= nil and text:find('"prettier"%s*:', 1) ~= nil
+		end
 	end
-	local text = f:read("*a")
-	f:close()
-	return text ~= nil and text:find('"prettier"%s*:', 1) ~= nil
+	prettier_project_cache[root] = result
+	return result
 end
+
+local webfmt_pending = {}
 
 local function format_web(bufnr)
 	if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+		return
+	end
+	if webfmt_pending[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then
 		return
 	end
 	local name = vim.api.nvim_buf_get_name(bufnr)
@@ -161,31 +191,38 @@ local function format_web(bufnr)
 		return
 	end
 
+	webfmt_pending[bufnr] = true
+	local tick = vim.api.nvim_buf_get_changedtick(bufnr)
 	local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
-	local ok, result = pcall(function()
-		return vim.system(cmd, { stdin = text, text = true }):wait(3000)
-	end)
-	if not ok or result.code ~= 0 or not result.stdout or result.stdout == "" then
-		return
-	end
-	if result.stdout == text then
-		return
-	end
-
-	local lines = vim.split(result.stdout, "\n", { plain = true })
-	if lines[#lines] == "" then
-		table.remove(lines)
-	end
-	vim.api.nvim_buf_call(bufnr, function()
-		local view = vim.fn.winsaveview()
-		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-		vim.fn.winrestview(view)
-	end)
+	vim.system(
+		cmd,
+		{ stdin = text, text = true },
+		vim.schedule_wrap(function(result)
+			webfmt_pending[bufnr] = nil
+			if result.code ~= 0 or not result.stdout or result.stdout == "" then
+				return
+			end
+			if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then
+				return
+			end
+			if result.stdout == text then
+				return
+			end
+			local lines = vim.split(result.stdout, "\n", { plain = true })
+			if lines[#lines] == "" then
+				table.remove(lines)
+			end
+			vim.api.nvim_buf_call(bufnr, function()
+				local view = vim.fn.winsaveview()
+				vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+				vim.fn.winrestview(view)
+				vim.cmd("silent noautocmd write")
+			end)
+		end)
+	)
 end
 
-_G.format_web_buffer = format_web
-
-vim.api.nvim_create_autocmd("BufWritePre", {
+vim.api.nvim_create_autocmd("BufWritePost", {
 	group = vim.api.nvim_create_augroup("WebFormatOnSave", { clear = true }),
 	pattern = {
 		"*.js",
@@ -205,17 +242,13 @@ vim.api.nvim_create_autocmd("BufWritePre", {
 		"*.vue",
 	},
 	callback = function(args)
+		if not vim.b[args.buf]._save_had_changes then
+			return
+		end
 		format_web(args.buf)
 	end,
 })
 
-vim.keymap.set("n", "<leader>fm", function()
-	format_web(vim.api.nvim_get_current_buf())
-end, { desc = "Format buffer (prettier)" })
-
--- Lua formatting via StyLua (mason). Same async write-back approach as the
--- clangd/gjf formatters: format after the write, rewrite silently only when
--- the result actually changed, so the save itself never blocks.
 local function stylua_command()
 	local exe = mason_bin_dir .. "stylua"
 	if vim.fn.executable(exe) == 1 then
@@ -288,12 +321,6 @@ vim.api.nvim_create_autocmd("BufWritePost", {
 	end,
 })
 
-vim.keymap.set("n", "<leader>fl", function()
-	if vim.bo.filetype == "lua" then
-		format_lua(vim.api.nvim_get_current_buf())
-	end
-end, { desc = "Format buffer (stylua)" })
-
 vim.api.nvim_create_autocmd("FileType", {
 	group = vim.api.nvim_create_augroup("HtmlAngularIndent", { clear = true }),
 	pattern = "htmlangular",
@@ -313,11 +340,8 @@ vim.keymap.set("n", "<CR>", function()
 		return plain_enter()
 	end
 
-	-- lazily enable treesitter folding on first use
 	if vim.wo.foldmethod == "manual" and vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] then
 		vim.wo.foldmethod = "expr"
-		-- Java/Kotlin: keep the import-aware foldexpr (import refolding relies
-		-- on it); plain treesitter foldexpr would lose the import block fold.
 		if vim.bo.filetype == "java" and _G.java_import_fold then
 			vim.wo.foldexpr = "v:lua.java_import_fold(v:lnum)"
 		elseif vim.bo.filetype == "kotlin" and _G.kotlin_import_fold then
@@ -543,7 +567,6 @@ vim.o.statusline = "%{%v:lua.statusline_mode()%}"
 	.. "%{%v:lua.statusline_lsp()%}"
 	.. " %#StatusLineMuted#│ %y │ %l:%c [%p%%]%*"
 
---replacement for vim sensible plugin
 vim.opt.complete:remove("i")
 vim.opt.nrformats:remove("octal")
 vim.o.wildmenu = true
@@ -601,7 +624,6 @@ vim.schedule(function()
 end)
 
 vim.o.updatetime = 300
---notifications
 vim.schedule(function()
 	local ok, ui = pcall(require, "vim._core.ui2")
 	if not ok then
@@ -617,7 +639,6 @@ vim.schedule(function()
 		})
 	end
 end)
---indentblankline
 vim.o.list = true
 vim.opt.listchars = {
 	leadmultispace = "│ ",
@@ -631,7 +652,6 @@ local function load_deferred()
 	end
 	deferred_loaded = true
 
-	-- treesitter
 	local max_treesitter_lines = 10000
 
 	local skip_filetypes = { [""] = true, text = true, conf = true, log = true }
@@ -711,8 +731,6 @@ local function load_deferred()
 		end
 	end
 
-	-- Java foldexpr: import lines are level 1 based on the text itself (immune
-	-- to stale treesitter caches after undo/redo); everything else delegates.
 	function _G.java_import_fold(lnum)
 		local line = vim.fn.getline(lnum)
 		if line:match("^import%s") then
@@ -853,8 +871,6 @@ local function load_deferred()
 
 		for _, win in ipairs(vim.fn.win_findbuf(buf)) do
 			vim.api.nvim_win_call(win, function()
-				-- foldclose from insert mode can shift the insert cursor left by one
-				-- (normal-mode round-trip); remember it and restore below.
 				local was_insert = vim.api.nvim_get_mode().mode:sub(1, 1) == "i"
 				local saved_cursor = vim.api.nvim_win_get_cursor(win)
 				if vim.wo.foldmethod == "manual" then
@@ -863,19 +879,9 @@ local function load_deferred()
 					end
 					vim.cmd(("silent! %dfoldclose"):format(first))
 				else
-					-- Recompute folds first: after undo/redo the cached fold levels can
-					-- be stale for trailing imports, leaving nothing to close.
-					-- Do NOT use zX here: it re-applies 'foldlevel' and discards
-					-- manually opened/closed folds, and a later whole-buffer rewrite
-					-- (gjf on save) then rebuilds folds with the class folded.
-					-- foldlevel() on a line forces foldexpr recompute up to it
-					-- without touching unrelated folds' open/closed state.
 					for _, lnum in ipairs(lines) do
 						vim.fn.foldlevel(lnum)
 					end
-					-- expr folding: closing every import line covers both the Java
-					-- single-block fold and Kotlin's per-line folds (extra calls inside
-					-- an already-closed fold are no-ops)
 					for _, lnum in ipairs(lines) do
 						pcall(vim.cmd, ("silent! %dfoldclose"):format(lnum))
 					end
@@ -899,9 +905,6 @@ local function load_deferred()
 	end
 	local import_counts, import_pending = {}, {}
 
-	-- Undo/redo can reopen the import fold (even when the import count is
-	-- unchanged) as folds are recomputed. Re-fold whenever any import line is
-	-- found unfolded.
 	local function ensure_imports_folded(buf)
 		if not import_filetypes[vim.bo[buf].filetype] then
 			return
@@ -987,9 +990,6 @@ local function load_deferred()
 
 	vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
 		callback = function(a)
-			-- TextChanged in normal mode is undo/redo or an LSP edit: those can leave
-			-- the import fold open with the cursor sitting in the imports, so force
-			-- the re-fold. InsertLeave keeps the cursor guard.
 			check_imports(a.buf, a.event == "InsertLeave", a.event == "TextChanged")
 		end,
 	})
@@ -1004,10 +1004,6 @@ local function load_deferred()
 		end,
 	})
 
-	-- Accepting a completion fires BlinkCmpAccept after jdtls has applied its
-	-- import edit, so fold immediately (even with the cursor in the imports).
-	-- TextChangedI catches imports added any other way while in insert mode;
-	-- it is debounced and still respects the cursor-in-imports guard.
 	local import_generations = {}
 
 	vim.api.nvim_create_autocmd("User", {
@@ -1048,11 +1044,6 @@ local function load_deferred()
 		end,
 	})
 
-	-- TextChanged does not reliably fire for undo/redo and API-driven edits, so
-	-- also watch buffer line changes directly. When the change lands outside
-	-- insert mode (undo/redo/LSP edit) the re-fold is forced; in insert mode the
-	-- cursor-in-imports guard still applies. Buffer-local u/<C-r> mappings give
-	-- a deterministic post-undo/redo refold as well.
 	local import_attached = {}
 	local on_import_lines = vim.schedule_wrap(function(buf)
 		local generation = (import_generations[buf] or 0) + 1
@@ -1196,20 +1187,30 @@ local function load_deferred()
 			tabline_cache[args.buf] = nil
 		end,
 	})
+	local tabline_rendered = nil
+	local function invalidate_tabline()
+		tabline_rendered = nil
+	end
+
+	vim.api.nvim_create_autocmd(
+		{ "BufEnter", "BufWritePost", "BufDelete", "BufWipeout", "BufFilePost", "BufNewFile" },
+		{
+			callback = invalidate_tabline,
+		}
+	)
+
 	vim.api.nvim_create_autocmd("OptionSet", {
 		pattern = "modified",
 		callback = function()
-			vim.cmd.redrawtabline()
-		end,
-	})
-
-	vim.api.nvim_create_autocmd("BufWritePost", {
-		callback = function()
+			invalidate_tabline()
 			vim.cmd.redrawtabline()
 		end,
 	})
 
 	function _G.buftabline()
+		if tabline_rendered then
+			return tabline_rendered
+		end
 		local s = {}
 		local current = vim.api.nvim_get_current_buf()
 
@@ -1231,7 +1232,8 @@ local function load_deferred()
 			end
 		end
 
-		return table.concat(s) .. "%#TabLineFill#"
+		tabline_rendered = table.concat(s) .. "%#TabLineFill#"
+		return tabline_rendered
 	end
 
 	function _G.buftab_click(buf)
@@ -1466,16 +1468,21 @@ local function load_deferred()
 			vim.lsp.inlay_hint.enable(true, { bufnr = args.buf })
 		end,
 	})
-	local _ = vim.lsp.inlay_hint -- load the built-in hints first, so ours runs after
+	local _ = vim.lsp.inlay_hint
 	local fix_ns = vim.api.nvim_create_namespace("user_inlay_hint_gravity")
+	local inlay_fix_last = {}
 	vim.api.nvim_set_decoration_provider(fix_ns, {
-		on_win = function(_, _, bufnr, topline, botline)
+		on_win = function(_, winid, bufnr, topline, botline)
 			if not vim.lsp.inlay_hint.is_enabled({ bufnr = bufnr }) then
 				return
 			end
-			local namespaces = vim.api.nvim_get_namespaces()
+			local key = bufnr .. ":" .. topline .. ":" .. botline .. ":" .. vim.api.nvim_buf_get_changedtick(bufnr)
+			if inlay_fix_last[winid] == key then
+				return true
+			end
+			inlay_fix_last[winid] = key
 			for _, client in ipairs(vim.lsp.get_clients({ bufnr = bufnr })) do
-				local ns = namespaces["nvim.lsp.inlay_hint:" .. client.id]
+				local ns = vim.api.nvim_create_namespace("nvim.lsp.inlay_hint:" .. client.id)
 				if ns then
 					local marks = vim.api.nvim_buf_get_extmarks(
 						bufnr,
@@ -1488,7 +1495,7 @@ local function load_deferred()
 						local d = m[4]
 						if d.right_gravity ~= false and d.virt_text then
 							pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, m[2], m[3], {
-								id = m[1], -- update the same mark
+								id = m[1],
 								virt_text = d.virt_text,
 								virt_text_pos = d.virt_text_pos or "inline",
 								hl_group = d.hl_group,
