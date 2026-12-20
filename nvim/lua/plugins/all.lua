@@ -2814,7 +2814,18 @@ return {
 		keys = {
 			{ "<leader>df", "<cmd>CodeDiff<cr>", desc = "CodeDiff" },
 		},
-		opts = {},
+		opts = {
+			diff = {
+				compact = true,
+				compact_context_lines = 3,
+			},
+			explorer = {
+				line_stats = {
+					enabled = true,
+					count_untracked = true,
+				},
+			},
+		},
 	},
 	{
 		"3rd/image.nvim",
