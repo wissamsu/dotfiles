@@ -1397,6 +1397,8 @@ return {
 						async = true,
 						opts = {
 							enabled_sources = { "maven", "gradle", "gradle_kts", "version_catalog" },
+							debounce_ms = 100,
+							discovery_debounce_ms = 150,
 						},
 						override = {
 							execute = function(_source, context, _item, resolve, default_implementation)
@@ -1513,8 +1515,7 @@ return {
 								local cur = vim.api.nvim_win_get_cursor(0)
 								local line = vim.api.nvim_buf_get_lines(0, cur[1] - 1, cur[1], false)[1] or ""
 								local tag = line:sub(1, cur[2]):match("<(%a+)>[^<]*$")
-								local gav_tags =
-									{ groupId = true, artifactId = true, version = true, scope = true, phase = true }
+								local gav_tags = { artifactId = true, version = true, scope = true, phase = true }
 								if tag and gav_tags[tag] then
 									return vim.tbl_filter(function(it)
 										local client = vim.lsp.get_client_by_id(it.client_id)
