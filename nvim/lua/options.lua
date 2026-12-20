@@ -403,6 +403,61 @@ vim.api.nvim_create_autocmd("FileType", {
 		vim.bo[args.buf].cindent = false
 	end,
 })
+_G.pom_indent = function(lnum)
+	local lines = vim.api.nvim_buf_get_lines(0, 0, lnum, false)
+	local this = lines[#lines] or ""
+	if this:match("%S") then
+		return vim.fn.XmlIndentGet(lnum, 1)
+	end
+	local prev = nil
+	for i = #lines - 1, 1, -1 do
+		if lines[i]:match("%S") then
+			prev = lines[i]
+			break
+		end
+	end
+	if not prev then
+		return 0
+	end
+	local base = #(prev:match("^%s*") or "")
+	local trimmed = prev:match("^%s*(.-)%s*$") or ""
+	local open_only = trimmed:match("^<[%w:_-]+[^>]*>$") and not trimmed:match("/>$")
+	return open_only and base + vim.bo.shiftwidth or base
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+	group = vim.api.nvim_create_augroup("PomIndent", { clear = true }),
+	pattern = "xml",
+	callback = function(args)
+		if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(args.buf), ":t") ~= "pom.xml" then
+			return
+		end
+		for _, line in ipairs(vim.api.nvim_buf_get_lines(args.buf, 0, 50, false)) do
+			local indent = line:match("^( +)%S")
+			if indent then
+				vim.bo[args.buf].shiftwidth = #indent
+				vim.bo[args.buf].softtabstop = #indent
+				break
+			end
+		end
+		vim.bo[args.buf].indentexpr = "v:lua.pom_indent(v:lnum)"
+		-- runtime indent/xml.vim may load after this callback and overwrite it
+		vim.schedule(function()
+			if vim.api.nvim_buf_is_valid(args.buf) then
+				vim.bo[args.buf].indentexpr = "v:lua.pom_indent(v:lnum)"
+			end
+		end)
+	end,
+})
+
+vim.api.nvim_create_autocmd("BufEnter", {
+	group = vim.api.nvim_create_augroup("PomIndentExpr", { clear = true }),
+	callback = function(args)
+		if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(args.buf), ":t") == "pom.xml" then
+			vim.bo[args.buf].indentexpr = "v:lua.pom_indent(v:lnum)"
+		end
+	end,
+})
 
 vim.keymap.set("n", "<CR>", function()
 	local function plain_enter()

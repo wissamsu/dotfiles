@@ -1388,6 +1388,7 @@ return {
 					groovy = { inherit_defaults = true, "deps" },
 					kotlin = { inherit_defaults = true, "deps" },
 					toml = { inherit_defaults = true, "deps" },
+					xml = { inherit_defaults = true, "deps" },
 				},
 				providers = {
 					deps = {
@@ -1395,7 +1396,7 @@ return {
 						module = "blink_deps",
 						async = true,
 						opts = {
-							enabled_sources = { "gradle", "gradle_kts", "version_catalog" },
+							enabled_sources = { "maven", "gradle", "gradle_kts", "version_catalog" },
 						},
 					},
 					dadbod = { name = "Dadbod", module = "vim_dadbod_completion.blink" },
@@ -1463,6 +1464,20 @@ return {
 									local client = vim.lsp.get_client_by_id(it.client_id)
 									return client ~= nil and client.name == "emmet"
 								end, items)
+							end
+							-- In pom.xml coordinates, blink-cmp-deps suggests better than
+							-- lemminx-maven; drop its items there only (hover/diagnostics unaffected).
+							if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ":t") == "pom.xml" then
+								local cur = vim.api.nvim_win_get_cursor(0)
+								local line = vim.api.nvim_buf_get_lines(0, cur[1] - 1, cur[1], false)[1] or ""
+								local tag = line:sub(1, cur[2]):match("<(%a+)>[^<]*$")
+								local gav_tags = { groupId = true, artifactId = true, version = true, scope = true, phase = true }
+								if tag and gav_tags[tag] then
+									return vim.tbl_filter(function(it)
+										local client = vim.lsp.get_client_by_id(it.client_id)
+										return not (client and client.name == "lemminx-maven")
+									end, items)
+								end
 							end
 							local gh = vim.bo.filetype == "yaml.github"
 
@@ -1683,6 +1698,15 @@ return {
 
 		config = function(_, opts)
 			require("blink.cmp").setup(opts)
+			-- blink-cmp-deps calls context.get_pos(), which blink 1.10.2's
+			-- completion context does not provide; shim it (0-indexed row/col).
+			local blink_context = require("blink.cmp.completion.trigger.context")
+			if blink_context.get_pos == nil then
+				blink_context.get_pos = function()
+					local cursor = vim.api.nvim_win_get_cursor(0)
+					return { row = cursor[1] - 1, col = cursor[2] }
+				end
+			end
 			require("java_factory").setup()
 
 			local function set_max_items(args)
