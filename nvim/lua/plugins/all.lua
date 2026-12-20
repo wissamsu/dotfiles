@@ -1183,7 +1183,7 @@ return {
 	{
 		"saghen/blink.cmp",
 		version = "*",
-		dependencies = { "rafamadriz/friendly-snippets" },
+		dependencies = { "rafamadriz/friendly-snippets", "Mestane/blink-cmp-deps" },
 
 		event = "User BlinkLoad",
 
@@ -1385,8 +1385,19 @@ return {
 					dockerfile = { inherit_defaults = true, "docker_tags" },
 					htmlangular = { inherit_defaults = true, "angular_tags" },
 					drools = { inherit_defaults = true, "drools_packages" },
+					groovy = { inherit_defaults = true, "deps" },
+					kotlin = { inherit_defaults = true, "deps" },
+					toml = { inherit_defaults = true, "deps" },
 				},
 				providers = {
+					deps = {
+						name = "Dependencies",
+						module = "blink_deps",
+						async = true,
+						opts = {
+							enabled_sources = { "gradle", "gradle_kts", "version_catalog" },
+						},
+					},
 					dadbod = { name = "Dadbod", module = "vim_dadbod_completion.blink" },
 					angular_tags = {
 						name = "Angular tags",
@@ -2731,53 +2742,12 @@ return {
 		},
 	},
 	{
-		"sindrets/diffview.nvim",
-		cmd = {
-			"DiffviewOpen",
-			"DiffviewClose",
-			"DiffviewToggleFiles",
-			"DiffviewFocusFiles",
-			"DiffviewRefresh",
-			"DiffviewFileHistory",
-		},
+		"esmuellert/codediff.nvim",
+		cmd = "CodeDiff",
 		keys = {
-			{
-				"<leader>df",
-				function()
-					if next(require("diffview.lib").views) == nil then
-						vim.cmd("DiffviewOpen")
-					else
-						vim.cmd("DiffviewClose")
-					end
-				end,
-				desc = "Diffview: toggle",
-			},
-			{ "<leader>dvf", "<cmd>DiffviewFileHistory %<cr>", desc = "Diffview: file history" },
-			{ "<leader>dvb", "<cmd>DiffviewFileHistory<cr>", desc = "Diffview: branch history" },
+			{ "<leader>df", "<cmd>CodeDiff<cr>", desc = "CodeDiff" },
 		},
-		dependencies = { "nvim-lua/plenary.nvim" },
-		opts = {
-			view = {
-				default = { winbar_info = true },
-				merge_tool = { winbar_info = true },
-				file_history = { winbar_info = true },
-			},
-			hooks = {
-				diff_buf_win_enter = function(_, winid, ctx)
-					if not (ctx and ctx.layout_name and ctx.layout_name:match("^diff2_")) then
-						return
-					end
-
-					local label = ctx.symbol == "a" and "BEFORE" or ctx.symbol == "b" and "AFTER"
-					if not label then
-						return
-					end
-
-					local title = (vim.wo[winid].winbar or ""):gsub("^%s+", "")
-					vim.wo[winid].winbar = title ~= "" and (" " .. label .. "  " .. title) or (" " .. label)
-				end,
-			},
-		},
+		opts = {},
 	},
 	{
 		"3rd/image.nvim",
