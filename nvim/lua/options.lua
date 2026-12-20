@@ -424,6 +424,60 @@ _G.pom_indent = function(lnum)
 	local open_only = trimmed:match("^<[%w:_-]+[^>]*>$") and not trimmed:match("/>$")
 	return open_only and base + vim.bo.shiftwidth or base
 end
+local function pom_tag_indent(lines, target, sw)
+	local stack = {}
+	local function first_tag(line)
+		local slash, tag = line:match("^%s*<(/?)([%w:_-]+)")
+		return slash, tag
+	end
+	local function indent_for(line)
+		local slash, tag = first_tag(line)
+		if slash == "/" then
+			for j = #stack, 1, -1 do
+				if stack[j].tag == tag then
+					return stack[j].indent
+				end
+			end
+			return 0
+		end
+		if #stack == 0 then
+			return 0
+		end
+		return stack[#stack].indent + sw
+	end
+	for i = 1, target - 1 do
+		local line = lines[i] or ""
+		local ind = indent_for(line)
+		for slash, tag, selfclose in line:gmatch("<(/?)([%w:_-]+)%s*(/?)>") do
+			if slash == "/" then
+				for j = #stack, 1, -1 do
+					if stack[j].tag == tag then
+						table.remove(stack, j)
+						break
+					end
+				end
+			elseif selfclose ~= "/" then
+				table.insert(stack, { tag = tag, indent = ind })
+			end
+		end
+	end
+	return indent_for(lines[target] or "")
+end
+
+_G.pom_reindent_range = function(buf, first, last)
+	local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	local sw = vim.bo[buf].shiftwidth
+	for i = first, last do
+		local trimmed = (lines[i] or ""):match("^%s*(.*)$")
+		if trimmed and trimmed ~= "" then
+			local new = string.rep(" ", pom_tag_indent(lines, i, sw)) .. trimmed
+			if new ~= lines[i] then
+				vim.api.nvim_buf_set_lines(buf, i - 1, i, false, { new })
+				lines[i] = new
+			end
+		end
+	end
+end
 
 vim.api.nvim_create_autocmd("FileType", {
 	group = vim.api.nvim_create_augroup("PomIndent", { clear = true }),

@@ -1398,6 +1398,48 @@ return {
 						opts = {
 							enabled_sources = { "maven", "gradle", "gradle_kts", "version_catalog" },
 						},
+						override = {
+							execute = function(_source, context, _item, resolve, default_implementation)
+								default_implementation()
+								local buf = vim.api.nvim_get_current_buf()
+								if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buf), ":t") == "pom.xml" then
+									local row = context.cursor[1]
+									local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+									local first, last = nil, nil
+									for i = row, 1, -1 do
+										if lines[i] and lines[i]:match("^%s*<dependency>%s*$") then
+											first = i
+											break
+										end
+									end
+									if first then
+										for i = row, #lines do
+											if lines[i] and lines[i]:match("^%s*</dependency>%s*$") then
+												last = i
+												break
+											end
+										end
+									end
+									if first and last then
+										local cursor = vim.api.nvim_win_get_cursor(0)
+										if pcall(_G.pom_reindent_range, buf, first, last) then
+											local line = vim.api.nvim_buf_get_lines(
+												buf,
+												cursor[1] - 1,
+												cursor[1],
+												false
+											)[1] or ""
+											pcall(
+												vim.api.nvim_win_set_cursor,
+												0,
+												{ cursor[1], math.min(cursor[2], #line) }
+											)
+										end
+									end
+								end
+								resolve()
+							end,
+						},
 					},
 					dadbod = { name = "Dadbod", module = "vim_dadbod_completion.blink" },
 					angular_tags = {
@@ -1471,7 +1513,8 @@ return {
 								local cur = vim.api.nvim_win_get_cursor(0)
 								local line = vim.api.nvim_buf_get_lines(0, cur[1] - 1, cur[1], false)[1] or ""
 								local tag = line:sub(1, cur[2]):match("<(%a+)>[^<]*$")
-								local gav_tags = { groupId = true, artifactId = true, version = true, scope = true, phase = true }
+								local gav_tags =
+									{ groupId = true, artifactId = true, version = true, scope = true, phase = true }
 								if tag and gav_tags[tag] then
 									return vim.tbl_filter(function(it)
 										local client = vim.lsp.get_client_by_id(it.client_id)
