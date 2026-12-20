@@ -165,310 +165,312 @@ return {
 				},
 			})
 			local function setup_files()
-			local kind_icons = {
-				class = { glyph = "\u{f1b2}", hl = "JavaKindClass" },
-				interface = { glyph = "\u{f12e}", hl = "JavaKindInterface" },
-				record = { glyph = "\u{f192}", hl = "JavaKindRecord" },
-				enum = { glyph = "\u{f009}", hl = "JavaKindEnum" },
-				annotation = { glyph = "\u{f1fa}", hl = "JavaKindAnnotation" },
-				exception = { glyph = "\u{f0e7}", hl = "JavaKindException" },
-			}
+				local kind_icons = {
+					class = { glyph = "\u{f1b2}", hl = "JavaKindClass" },
+					interface = { glyph = "\u{f12e}", hl = "JavaKindInterface" },
+					record = { glyph = "\u{f192}", hl = "JavaKindRecord" },
+					enum = { glyph = "\u{f009}", hl = "JavaKindEnum" },
+					annotation = { glyph = "\u{f1fa}", hl = "JavaKindAnnotation" },
+					exception = { glyph = "\u{f0e7}", hl = "JavaKindException" },
+				}
 
-			local kind_cache = {}
-			local kws = { "class", "interface", "enum", "record" }
-			local kt_rules = {
-				{ "annotation", "annotation%s+class" },
-				{ "enum", "enum%s+class" },
-				{ "record", "data%s+class" },
-				{ "record", "value%s+class" },
-				{ "interface", "interface" },
-				{ "class", "class" },
-				{ "class", "object" },
-			}
+				local kind_cache = {}
+				local kws = { "class", "interface", "enum", "record" }
+				local kt_rules = {
+					{ "annotation", "annotation%s+class" },
+					{ "enum", "enum%s+class" },
+					{ "record", "data%s+class" },
+					{ "record", "value%s+class" },
+					{ "interface", "interface" },
+					{ "class", "class" },
+					{ "class", "object" },
+				}
 
-			local kotlin_kind = function(line)
-				for _, r in ipairs(kt_rules) do
-					if line:find("^%s*[%w%s]-%f[%w]" .. r[2] .. "%s+%u") then
-						return r[1]
-					end
-				end
-			end
-
-			local get_kind = function(path)
-				if kind_cache[path] ~= nil then
-					return kind_cache[path] or nil
-				end
-				local result = false
-				local fname = vim.fs.basename(path)
-				local is_kt = fname:match("%.kt$") ~= nil
-				local f = io.open(path, "r")
-				if f then
-					for _ = 1, 120 do
-						local line = f:read("*l")
-						if not line then
-							break
-						end
-
-						local k
-						if is_kt then
-							k = kotlin_kind(line)
-						elseif line:find("^%s*[%w%s]-@interface%s+%u") then
-							k = "annotation"
-						else
-							for _, kw in ipairs(kws) do
-								if line:find("^%s*[%w%s]-%f[%w]" .. kw .. "%s+%u") then
-									k = kw
-									break
-								end
-							end
-						end
-
-						if k then
-							if
-								k == "class"
-								and (
-									fname:match("Exception%.%a+$")
-									or fname:match("Error%.%a+$")
-									or line:find("extends%s+[%w_%.]*Exception")
-									or line:find("extends%s+[%w_%.]*Error")
-									or line:find("extends%s+[%w_%.]*Throwable")
-									or (
-										is_kt
-										and (
-											line:find("%)%s*:%s*[%w_%.]*Exception")
-											or line:find("%)%s*:%s*[%w_%.]*Error")
-											or line:find("%)%s*:%s*[%w_%.]*Throwable")
-											or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Exception")
-											or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Error")
-											or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Throwable")
-										)
-									)
-								)
-							then
-								k = "exception"
-							end
-							result = k
-							break
+				local kotlin_kind = function(line)
+					for _, r in ipairs(kt_rules) do
+						if line:find("^%s*[%w%s]-%f[%w]" .. r[2] .. "%s+%u") then
+							return r[1]
 						end
 					end
-					f:close()
 				end
-				kind_cache[path] = result
-				return result or nil
-			end
 
-			vim.api.nvim_create_autocmd("BufWritePost", {
-				pattern = { "*.java", "*.kt" },
-				callback = function(a)
-					kind_cache[vim.fn.fnamemodify(a.file, ":p")] = nil
-				end,
-			})
-			require("mini.files").setup({
-				options = {
-					use_as_default_explorer = true,
-				},
-				windows = {
-					preview = false,
-					width_focus = 30,
-					width_preview = 40,
-				},
-				mappings = {
-					go_in_plus = "<CR>",
-				},
-				content = {
-					prefix = function(fs_entry)
-						if
-							fs_entry.fs_type == "file"
-							and (fs_entry.name:match("%.java$") or fs_entry.name:match("%.kt$"))
-						then
-							local ki = kind_icons[get_kind(fs_entry.path) or ""]
-							if ki then
-								return ki.glyph .. " ", ki.hl
-							end
-						end
-						return require("mini.files").default_prefix(fs_entry)
-					end,
-				},
-			})
-			local sev = vim.diagnostic.severity
-			local diag_icons = {
-				[sev.ERROR] = { "\u{f057}", "DiagnosticError" },
-				[sev.WARN] = { "\u{f071}", "DiagnosticWarn" },
-				[sev.INFO] = { "\u{f05a}", "DiagnosticInfo" },
-				[sev.HINT] = { "\u{f0eb}", "DiagnosticHint" },
-			}
-			local diag_ns = vim.api.nvim_create_namespace("mini_files_diagnostics")
-			local diag_map, diag_dirty = {}, true
-
-			local rebuild_diags = function()
-				diag_map = {}
-				for _, d in ipairs(vim.diagnostic.get()) do
-					local name = vim.api.nvim_buf_get_name(d.bufnr)
-					if name ~= "" then
-						local path = vim.fs.normalize(name)
-						while path and path ~= "" do
-							local e = diag_map[path] or { 0, 0, 0, 0 }
-							e[d.severity] = e[d.severity] + 1
-							diag_map[path] = e
-							local parent = vim.fs.dirname(path)
-							if parent == path then
+				local get_kind = function(path)
+					if kind_cache[path] ~= nil then
+						return kind_cache[path] or nil
+					end
+					local result = false
+					local fname = vim.fs.basename(path)
+					local is_kt = fname:match("%.kt$") ~= nil
+					local f = io.open(path, "r")
+					if f then
+						for _ = 1, 120 do
+							local line = f:read("*l")
+							if not line then
 								break
 							end
-							path = parent
-						end
-					end
-				end
-				diag_dirty = false
-			end
 
-			local decorate = function(buf_id)
-				if not vim.api.nvim_buf_is_valid(buf_id) then
-					return
-				end
-				if diag_dirty then
-					rebuild_diags()
-				end
-				vim.api.nvim_buf_clear_namespace(buf_id, diag_ns, 0, -1)
-				local MiniFiles = require("mini.files")
-				for lnum = 1, vim.api.nvim_buf_line_count(buf_id) do
-					local entry = MiniFiles.get_fs_entry(buf_id, lnum)
-					local e = entry and diag_map[vim.fs.normalize(entry.path)]
-					if e then
-						local chunks = {}
-						for s = 1, 4 do
-							if e[s] > 0 then
-								local ic = diag_icons[s]
-								chunks[#chunks + 1] = { " " .. ic[1] .. " " .. e[s], ic[2] }
+							local k
+							if is_kt then
+								k = kotlin_kind(line)
+							elseif line:find("^%s*[%w%s]-@interface%s+%u") then
+								k = "annotation"
+							else
+								for _, kw in ipairs(kws) do
+									if line:find("^%s*[%w%s]-%f[%w]" .. kw .. "%s+%u") then
+										k = kw
+										break
+									end
+								end
+							end
+
+							if k then
+								if
+									k == "class"
+									and (
+										fname:match("Exception%.%a+$")
+										or fname:match("Error%.%a+$")
+										or line:find("extends%s+[%w_%.]*Exception")
+										or line:find("extends%s+[%w_%.]*Error")
+										or line:find("extends%s+[%w_%.]*Throwable")
+										or (
+											is_kt
+											and (
+												line:find("%)%s*:%s*[%w_%.]*Exception")
+												or line:find("%)%s*:%s*[%w_%.]*Error")
+												or line:find("%)%s*:%s*[%w_%.]*Throwable")
+												or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Exception")
+												or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Error")
+												or line:find("class%s+[%w_]+%s*:%s*[%w_%.]*Throwable")
+											)
+										)
+									)
+								then
+									k = "exception"
+								end
+								result = k
+								break
 							end
 						end
-						if #chunks > 0 then
-							vim.api.nvim_buf_set_extmark(buf_id, diag_ns, lnum - 1, 0, {
-								virt_text = chunks,
-								virt_text_pos = "eol",
-							})
+						f:close()
+					end
+					kind_cache[path] = result
+					return result or nil
+				end
+
+				vim.api.nvim_create_autocmd("BufWritePost", {
+					pattern = { "*.java", "*.kt" },
+					callback = function(a)
+						kind_cache[vim.fn.fnamemodify(a.file, ":p")] = nil
+					end,
+				})
+				require("mini.files").setup({
+					options = {
+						use_as_default_explorer = true,
+					},
+					windows = {
+						preview = false,
+						width_focus = 30,
+						width_preview = 40,
+					},
+					mappings = {
+						go_in_plus = "<CR>",
+					},
+					content = {
+						prefix = function(fs_entry)
+							if
+								fs_entry.fs_type == "file"
+								and (fs_entry.name:match("%.java$") or fs_entry.name:match("%.kt$"))
+							then
+								local ki = kind_icons[get_kind(fs_entry.path) or ""]
+								if ki then
+									return ki.glyph .. " ", ki.hl
+								end
+							end
+							return require("mini.files").default_prefix(fs_entry)
+						end,
+					},
+				})
+				local sev = vim.diagnostic.severity
+				local diag_icons = {
+					[sev.ERROR] = { "\u{f057}", "DiagnosticError" },
+					[sev.WARN] = { "\u{f071}", "DiagnosticWarn" },
+					[sev.INFO] = { "\u{f05a}", "DiagnosticInfo" },
+					[sev.HINT] = { "\u{f0eb}", "DiagnosticHint" },
+				}
+				local diag_ns = vim.api.nvim_create_namespace("mini_files_diagnostics")
+				local diag_map, diag_dirty = {}, true
+
+				local rebuild_diags = function()
+					diag_map = {}
+					for _, d in ipairs(vim.diagnostic.get()) do
+						local name = vim.api.nvim_buf_get_name(d.bufnr)
+						if name ~= "" then
+							local path = vim.fs.normalize(name)
+							while path and path ~= "" do
+								local e = diag_map[path] or { 0, 0, 0, 0 }
+								e[d.severity] = e[d.severity] + 1
+								diag_map[path] = e
+								local parent = vim.fs.dirname(path)
+								if parent == path then
+									break
+								end
+								path = parent
+							end
+						end
+					end
+					diag_dirty = false
+				end
+
+				local decorate = function(buf_id)
+					if not vim.api.nvim_buf_is_valid(buf_id) then
+						return
+					end
+					if diag_dirty then
+						rebuild_diags()
+					end
+					vim.api.nvim_buf_clear_namespace(buf_id, diag_ns, 0, -1)
+					local MiniFiles = require("mini.files")
+					for lnum = 1, vim.api.nvim_buf_line_count(buf_id) do
+						local entry = MiniFiles.get_fs_entry(buf_id, lnum)
+						local e = entry and diag_map[vim.fs.normalize(entry.path)]
+						if e then
+							local chunks = {}
+							for s = 1, 4 do
+								if e[s] > 0 then
+									local ic = diag_icons[s]
+									chunks[#chunks + 1] = { " " .. ic[1] .. " " .. e[s], ic[2] }
+								end
+							end
+							if #chunks > 0 then
+								vim.api.nvim_buf_set_extmark(buf_id, diag_ns, lnum - 1, 0, {
+									virt_text = chunks,
+									virt_text_pos = "eol",
+								})
+							end
 						end
 					end
 				end
-			end
 
-			vim.api.nvim_create_autocmd("User", {
-				pattern = "MiniFilesBufferUpdate",
-				callback = function(args)
-					decorate(args.data.buf_id)
-				end,
-			})
+				vim.api.nvim_create_autocmd("User", {
+					pattern = "MiniFilesBufferUpdate",
+					callback = function(args)
+						decorate(args.data.buf_id)
+					end,
+				})
 
-			local diag_timer = vim.uv.new_timer()
-			local decorate_open_explorers = vim.schedule_wrap(function()
-				local state = require("mini.files").get_explorer_state()
-				if not state then
-					return
-				end
-				for _, w in ipairs(state.windows) do
-					if vim.api.nvim_win_is_valid(w.win_id) then
-						decorate(vim.api.nvim_win_get_buf(w.win_id))
-					end
-				end
-			end)
-
-			vim.api.nvim_create_autocmd("DiagnosticChanged", {
-				callback = function()
-					diag_dirty = true
-					diag_timer:stop()
-					diag_timer:start(500, 0, decorate_open_explorers)
-				end,
-			})
-
-			local refresh_explorer = function()
-				local MiniFiles = require("mini.files")
-				local state = MiniFiles.get_explorer_state()
-				if not state then
-					return
-				end
-				for _, w in ipairs(state.windows) do
-					if vim.api.nvim_win_is_valid(w.win_id) and vim.bo[vim.api.nvim_win_get_buf(w.win_id)].modified then
+				local diag_timer = vim.uv.new_timer()
+				local decorate_open_explorers = vim.schedule_wrap(function()
+					local state = require("mini.files").get_explorer_state()
+					if not state then
 						return
 					end
-				end
-				MiniFiles.refresh({})
-			end
-
-			vim.api.nvim_create_autocmd({ "FocusGained", "BufWritePost" }, {
-				callback = function(args)
-					if args.event == "BufWritePost" and not vim.b[args.buf]._save_had_changes then
-						return
-					end
-					vim.schedule(refresh_explorer)
-				end,
-			})
-			local sync_no_confirm = function()
-				local orig_confirm = vim.fn.confirm
-				vim.fn.confirm = function()
-					return 1
-				end
-				local ok, err = pcall(require("mini.files").synchronize)
-				vim.fn.confirm = orig_confirm
-				if not ok then
-					vim.notify(tostring(err), vim.log.levels.ERROR)
-				end
-			end
-
-			vim.api.nvim_create_autocmd("User", {
-				pattern = "MiniFilesBufferCreate",
-				callback = function(args)
-					local buf_id = args.data.buf_id
-
-					vim.keymap.set("n", "<Left>", function()
-						require("mini.files").go_out()
-					end, { buffer = buf_id, desc = "Go out" })
-					vim.keymap.set("n", "<Right>", function()
-						require("mini.files").go_in()
-					end, { buffer = buf_id, desc = "Go in" })
-
-					vim.keymap.set("n", "<C-s>", sync_no_confirm, { buffer = buf_id, desc = "Save changes" })
-					vim.keymap.set("n", "=", sync_no_confirm, { buffer = buf_id, desc = "Save changes" })
-
-					vim.api.nvim_create_autocmd("BufWriteCmd", {
-						buffer = buf_id,
-						callback = sync_no_confirm,
-					})
-
-					vim.schedule(function()
-						if vim.api.nvim_buf_is_valid(buf_id) then
-							vim.bo[buf_id].buftype = "acwrite"
+					for _, w in ipairs(state.windows) do
+						if vim.api.nvim_win_is_valid(w.win_id) then
+							decorate(vim.api.nvim_win_get_buf(w.win_id))
 						end
-					end)
-				end,
-			})
-			local update_borders = function()
-				local ok, state = pcall(function()
-					return require("mini.files").get_explorer_state()
+					end
 				end)
-				if not ok or not state then
-					return
-				end
-				local current = vim.api.nvim_get_current_win()
-				for _, w in ipairs(state.windows) do
-					if vim.api.nvim_win_is_valid(w.win_id) then
-						local border = (w.win_id == current) and "MiniFilesBorderFocused" or "MiniFilesBorder"
-						vim.wo[w.win_id].winhighlight = "NormalFloat:MiniFilesNormal,FloatBorder:" .. border
-					end
-				end
-			end
 
-			vim.api.nvim_create_autocmd("User", {
-				pattern = "MiniFilesWindowUpdate",
-				callback = function()
-					vim.schedule(update_borders)
-				end,
-			})
-			vim.api.nvim_create_autocmd("WinEnter", {
-				callback = function()
-					if vim.bo.filetype == "minifiles" then
-						vim.schedule(update_borders)
+				vim.api.nvim_create_autocmd("DiagnosticChanged", {
+					callback = function()
+						diag_dirty = true
+						diag_timer:stop()
+						diag_timer:start(500, 0, decorate_open_explorers)
+					end,
+				})
+
+				local refresh_explorer = function()
+					local MiniFiles = require("mini.files")
+					local state = MiniFiles.get_explorer_state()
+					if not state then
+						return
 					end
-				end,
-			})
+					for _, w in ipairs(state.windows) do
+						if
+							vim.api.nvim_win_is_valid(w.win_id) and vim.bo[vim.api.nvim_win_get_buf(w.win_id)].modified
+						then
+							return
+						end
+					end
+					MiniFiles.refresh({})
+				end
+
+				vim.api.nvim_create_autocmd({ "FocusGained", "BufWritePost" }, {
+					callback = function(args)
+						if args.event == "BufWritePost" and not vim.b[args.buf]._save_had_changes then
+							return
+						end
+						vim.schedule(refresh_explorer)
+					end,
+				})
+				local sync_no_confirm = function()
+					local orig_confirm = vim.fn.confirm
+					vim.fn.confirm = function()
+						return 1
+					end
+					local ok, err = pcall(require("mini.files").synchronize)
+					vim.fn.confirm = orig_confirm
+					if not ok then
+						vim.notify(tostring(err), vim.log.levels.ERROR)
+					end
+				end
+
+				vim.api.nvim_create_autocmd("User", {
+					pattern = "MiniFilesBufferCreate",
+					callback = function(args)
+						local buf_id = args.data.buf_id
+
+						vim.keymap.set("n", "<Left>", function()
+							require("mini.files").go_out()
+						end, { buffer = buf_id, desc = "Go out" })
+						vim.keymap.set("n", "<Right>", function()
+							require("mini.files").go_in()
+						end, { buffer = buf_id, desc = "Go in" })
+
+						vim.keymap.set("n", "<C-s>", sync_no_confirm, { buffer = buf_id, desc = "Save changes" })
+						vim.keymap.set("n", "=", sync_no_confirm, { buffer = buf_id, desc = "Save changes" })
+
+						vim.api.nvim_create_autocmd("BufWriteCmd", {
+							buffer = buf_id,
+							callback = sync_no_confirm,
+						})
+
+						vim.schedule(function()
+							if vim.api.nvim_buf_is_valid(buf_id) then
+								vim.bo[buf_id].buftype = "acwrite"
+							end
+						end)
+					end,
+				})
+				local update_borders = function()
+					local ok, state = pcall(function()
+						return require("mini.files").get_explorer_state()
+					end)
+					if not ok or not state then
+						return
+					end
+					local current = vim.api.nvim_get_current_win()
+					for _, w in ipairs(state.windows) do
+						if vim.api.nvim_win_is_valid(w.win_id) then
+							local border = (w.win_id == current) and "MiniFilesBorderFocused" or "MiniFilesBorder"
+							vim.wo[w.win_id].winhighlight = "NormalFloat:MiniFilesNormal,FloatBorder:" .. border
+						end
+					end
+				end
+
+				vim.api.nvim_create_autocmd("User", {
+					pattern = "MiniFilesWindowUpdate",
+					callback = function()
+						vim.schedule(update_borders)
+					end,
+				})
+				vim.api.nvim_create_autocmd("WinEnter", {
+					callback = function()
+						if vim.bo.filetype == "minifiles" then
+							vim.schedule(update_borders)
+						end
+					end,
+				})
 			end
 
 			vim.keymap.set("n", "<C-n>", function()
