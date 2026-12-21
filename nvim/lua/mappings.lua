@@ -301,7 +301,12 @@ vim.keymap.set("n", "grt", function()
 end)
 vim.keymap.set("n", "gn", goto_native, { desc = "Jump between Java native method and JNI impl" })
 map("n", "gi", vim.lsp.buf.implementation, { desc = "Go to implementation" })
-vim.keymap.set("n", "p", "o<Esc>p", { desc = "Paste on new line below" })
+vim.keymap.set("n", "p", function()
+	local reg = vim.v.register
+	for _ = 1, vim.v.count1 do
+		vim.cmd("put " .. reg)
+	end
+end, { desc = "Paste on new line below" })
 local function hub_url(name)
 	if name:find("/", 1, true) then
 		return "https://hub.docker.com/r/" .. name
@@ -379,12 +384,6 @@ vim.api.nvim_create_user_command("DockerSearch", function(opts)
 		end
 	end, { buffer = buf, nowait = true })
 end, { nargs = 1 })
-vim.keymap.set("n", "n", function()
-	local ok = pcall(vim.cmd, "normal! " .. vim.v.count1 .. "n")
-	if not ok then
-		vim.cmd("normal %")
-	end
-end, { desc = "Next search match, or matching pair if none" })
 vim.keymap.set("n", "<leader>gi", "<cmd>GHWorkflow<cr>", { desc = "GitHub Actions: new workflow from template" })
 vim.api.nvim_create_autocmd("FileType", {
 	pattern = "qf",

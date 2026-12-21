@@ -118,7 +118,7 @@ return {
 				integrations = {
 					map.gen_integration.builtin_search(),
 					map.gen_integration.diagnostic(),
-					map.gen_integration.gitsigns(),
+					map.gen_integration.diff(),
 				},
 				symbols = { encode = map.gen_encode_symbols.dot("4x2") },
 				window = {

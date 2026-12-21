@@ -183,7 +183,7 @@ local function format_web(bufnr)
 	local cmd
 	local prettierd = mason_bin_dir .. "prettierd"
 	local prettier = mason_bin_dir .. "prettier"
-	if project_has_prettier(bufnr) and vim.fn.executable(prettierd) == 1 then
+	if vim.fn.executable(prettierd) == 1 then
 		cmd = { prettierd, vim.fs.normalize(name) }
 	elseif vim.fn.executable(prettier) == 1 then
 		cmd = { prettier, "--stdin-filepath", vim.fs.normalize(name) }
@@ -1610,6 +1610,13 @@ local function load_deferred()
 			return key
 		end, { expr = true })
 	end
+	vim.keymap.set("n", "n", function()
+		if pcall(vim.cmd, "normal! " .. vim.v.count1 .. "n") then
+			vim.schedule(after_search)
+		else
+			vim.cmd("normal %")
+		end
+	end)
 
 	vim.api.nvim_create_autocmd({ "CursorMoved", "InsertEnter" }, {
 		callback = clear_count,
