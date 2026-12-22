@@ -534,7 +534,10 @@ vim.api.nvim_create_autocmd("LspProgress", {
 	end,
 })
 
-if not vim.g._diag_dedupe_installed then
+local function install_sonar_dedupe()
+	if vim.g._diag_dedupe_installed then
+		return
+	end
 	vim.g._diag_dedupe_installed = true
 
 	local function ns_name(id)
@@ -637,4 +640,21 @@ if not vim.g._diag_dedupe_installed then
 			end
 		end,
 	})
+end
+
+vim.api.nvim_create_autocmd("LspAttach", {
+	group = vim.api.nvim_create_augroup("SonarLintDedupeAttach", { clear = true }),
+	callback = function(args)
+		local client = vim.lsp.get_client_by_id(args.data.client_id)
+		if client and client.name == "sonarlint.nvim" then
+			install_sonar_dedupe()
+		end
+	end,
+})
+
+for _, client in ipairs(vim.lsp.get_clients({ name = "sonarlint.nvim" })) do
+	if client then
+		install_sonar_dedupe()
+		break
+	end
 end

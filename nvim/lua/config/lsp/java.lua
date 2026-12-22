@@ -394,26 +394,6 @@ local function restore_cursor_by_content(snap)
   vim.fn.winrestview(view)
 end
 
-local function rewrite_row_mapper(old_lines, new_lines)
-  local p = 0
-  while p < #old_lines and p < #new_lines and old_lines[p + 1] == new_lines[p + 1] do
-    p = p + 1
-  end
-  local s = 0
-  while s < (#old_lines - p) and s < (#new_lines - p)
-    and old_lines[#old_lines - s] == new_lines[#new_lines - s] do
-    s = s + 1
-  end
-  local delta_total = #new_lines - #old_lines
-  local region_new = #new_lines - p - s
-  return function(row)
-    if row <= p then return row end
-    if row > #old_lines - s then return row + delta_total end
-    local off = math.min(row - p, math.max(region_new, 1))
-    return math.max(1, math.min(p + off, #new_lines))
-  end
-end
-
 local function restore_folds_after_format(bufnr)
   for _, delay in ipairs({ 50, 250, 600 }) do
     vim.defer_fn(function()
@@ -470,7 +450,7 @@ local function jdtls_format_and_write(client, bufnr)
           local snap = snapshot_cursor_line(bufnr)
           local view = vim.fn.winsaveview()
           -- Formatting edits rebuild folds re-applying 'foldlevel';
-          -- see gjf_format_and_write. Raise it (never lower it).
+          -- raise it (never lower it).
           for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
             if vim.wo[win].foldlevel < 99 then vim.wo[win].foldlevel = 99 end
           end
@@ -486,60 +466,6 @@ local function jdtls_format_and_write(client, bufnr)
   end, bufnr)
 end
 
-local gjf_path = mason_bin .. 'google-java-format'
-
-local function gjf_format_and_write(client, bufnr)
-  if not vim.api.nvim_buf_is_valid(bufnr) then return end
-  if vim.fn.executable(gjf_path) == 0 then
-    jdtls_format_and_write(client, bufnr)
-    return
-  end
-
-  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
-  local name = vim.api.nvim_buf_get_name(bufnr)
-  local input = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), '\n') .. '\n'
-
-  vim.system({ gjf_path, '-', '--assume-filename', name }, { stdin = input, text = true }, function(res)
-    vim.schedule(function()
-      if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then return end
-      vim.api.nvim_buf_call(bufnr, function()
-        if res.code == 0 and res.stdout and res.stdout ~= '' then
-          local new_lines = vim.split(res.stdout:gsub('\n$', ''), '\n', { plain = true })
-          local old_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-          if not vim.deep_equal(new_lines, old_lines) then
-            local view = vim.fn.winsaveview()
-            -- gjf may add/remove lines above the cursor (blank-line
-            -- collapsing, wrapping); map lnum/topline through the rewrite
-            -- instead of restoring absolute rows.
-            local map_row = rewrite_row_mapper(old_lines, new_lines)
-            view.lnum = map_row(view.lnum)
-            view.topline = map_row(view.topline)
-            -- Whole-buffer rewrite makes Vim rebuild folds from scratch;
-            -- after treesitter reparses, the class fold comes back
-            -- closed on save. Apply only the changed region (common
-            -- prefix/suffix) so folds adjust incrementally instead.
-            local p, s = 0, 0
-            while p < #old_lines and p < #new_lines and old_lines[p + 1] == new_lines[p + 1] do p = p + 1 end
-            while s < (#old_lines - p) and s < (#new_lines - p)
-              and old_lines[#old_lines - s] == new_lines[#new_lines - s] do s = s + 1 end
-            local region = {}
-            for i = p + 1, #new_lines - s do region[#region + 1] = new_lines[i] end
-            for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-              if vim.wo[win].foldlevel < 99 then vim.wo[win].foldlevel = 99 end
-            end
-            vim.api.nvim_buf_set_lines(bufnr, p, #old_lines - s, false, region)
-            vim.fn.winrestview(view)
-          end
-        end
-        if vim.bo[bufnr].modified then
-          vim.cmd('silent noautocmd write')
-        end
-      end)
-      restore_folds_after_format(bufnr)
-    end)
-  end)
-end
-
 local function organize_jdtls_imports_async(client, bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) or vim.b[bufnr].jdtls_organize_imports_pending then
     return
@@ -551,7 +477,7 @@ local function organize_jdtls_imports_async(client, bufnr)
   local function finish()
     if vim.api.nvim_buf_is_valid(bufnr) then
       vim.b[bufnr].jdtls_organize_imports_pending = false
-      vim.schedule(function() gjf_format_and_write(client, bufnr) end)
+      vim.schedule(function() jdtls_format_and_write(client, bufnr) end)
     end
   end
 

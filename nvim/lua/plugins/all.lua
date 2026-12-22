@@ -2575,7 +2575,6 @@ return {
 			"taplo",
 			"helm-ls",
 			"groovy-language-server",
-			"google-java-format",
 			"gh-actions-language-server",
 			"graphql-language-service-cli",
 			"angular-language-server",
