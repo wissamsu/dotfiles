@@ -11,11 +11,13 @@ vim.o.shadafile = "NONE"
 
 vim.g.did_load_filetypes = 1
 vim.api.nvim_create_autocmd("UIEnter", {
-  once = true,
-  callback = function()
-    vim.o.shadafile = ""
-    vim.schedule(function() vim.cmd.rshada() end)
-  end,
+	once = true,
+	callback = function()
+		vim.o.shadafile = ""
+		vim.schedule(function()
+			vim.cmd.rshada()
+		end)
+	end,
 })
 
 vim.opt.undofile = true
@@ -24,162 +26,163 @@ local undodir = vim.fn.stdpath("state") .. "/undo"
 vim.opt.undodir = undodir
 
 if vim.fn.isdirectory(undodir) == 0 then
-  vim.fn.mkdir(undodir, "p")
+	vim.fn.mkdir(undodir, "p")
 end
 
 vim.go.loadplugins = false
 local early_events = {}
 local replay_group = vim.api.nvim_create_augroup("DeferredStartupReplay", { clear = true })
 for _, event in ipairs({ "BufReadPre", "BufReadPost", "BufNewFile", "BufEnter" }) do
-  vim.api.nvim_create_autocmd(event, {
-    group = replay_group,
-    callback = function(args)
-      early_events[#early_events + 1] = { event = args.event, buf = args.buf, match = args.match }
-    end,
-  })
+	vim.api.nvim_create_autocmd(event, {
+		group = replay_group,
+		callback = function(args)
+			early_events[#early_events + 1] = { event = args.event, buf = args.buf, match = args.match }
+		end,
+	})
 end
 
 local lsp_loaded = false
 local lsp_group = vim.api.nvim_create_augroup("DeferredLspLoad", { clear = true })
 local function load_lsp()
-  if lsp_loaded then
-    return
-  end
-  lsp_loaded = true
-  vim.api.nvim_clear_autocmds({ group = lsp_group })
-  require("config.lsp")
+	if lsp_loaded then
+		return
+	end
+	lsp_loaded = true
+	vim.api.nvim_clear_autocmds({ group = lsp_group })
+	require("config.lsp")
 end
 
 local function load()
-  if vim.loader then
-    vim.loader.enable()
-  end
+	if vim.loader then
+		vim.loader.enable()
+	end
 
-  local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
-  local nvim_lazypath = os.getenv("HOME") .. "/.local/share/nvim/lazy/lazy.nvim"
-  if not vim.loop.fs_stat(lazypath) and vim.loop.fs_stat(nvim_lazypath) then
-    lazypath = nvim_lazypath
-  end
-  if not vim.loop.fs_stat(lazypath) then
-    vim.fn.system({
-      "git",
-      "clone",
-      "--filter=blob:none",
-      "https://github.com/folke/lazy.nvim.git",
-      "--branch=stable",
-      lazypath,
-    })
-  end
+	local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+	local nvim_lazypath = os.getenv("HOME") .. "/.local/share/nvim/lazy/lazy.nvim"
+	if not vim.loop.fs_stat(lazypath) and vim.loop.fs_stat(nvim_lazypath) then
+		lazypath = nvim_lazypath
+	end
+	if not vim.loop.fs_stat(lazypath) then
+		vim.fn.system({
+			"git",
+			"clone",
+			"--filter=blob:none",
+			"https://github.com/folke/lazy.nvim.git",
+			"--branch=stable",
+			lazypath,
+		})
+	end
 
-  vim.opt.rtp:prepend(lazypath)
+	vim.opt.rtp:prepend(lazypath)
 
-  pcall(function()
-    require("lazy.stats").on_ui_enter()
-  end)
+	pcall(function()
+		require("lazy.stats").on_ui_enter()
+	end)
 
-  require("options")
-  require("mappings")
-  require('gh_workflows')
+	require("options")
+	require("mappings")
+	require("gh_workflows")
 
-  vim.go.loadplugins = true
+	vim.go.loadplugins = true
 
-  require("lazy").setup("plugins", {
-    change_detection = {
-      notify = false,
-      enabled = false,
-    },
-    checker = { enabled = false },
-    performance = {
-      cache = { enabled = true },
-      reset_packpath = true,
-      rtp = {
-        disabled_plugins = {
-          "gzip",
-          "matchit",
-          -- "matchparen",
-          "netrwPlugin",
-          "tarPlugin",
-          "tohtml",
-          "tutor",
-          "zipPlugin",
-          "spellfile",
-          "rplugin",
-          "editorconfig",
-          "man",
-          "net",
-          "osc52",
-        },
-      },
-    },
-  })
+	require("lazy").setup("plugins", {
+		change_detection = {
+			notify = false,
+			enabled = false,
+		},
+		checker = { enabled = false },
+		performance = {
+			cache = { enabled = true },
+			reset_packpath = true,
+			rtp = {
+				disabled_plugins = {
+					"gzip",
+					"matchit",
+					-- "matchparen",
+					"dir",
+					"zip",
+					"netrwPlugin",
+					"tarPlugin",
+					"tohtml",
+					"tutor",
+					"zipPlugin",
+					"spellfile",
+					"rplugin",
+					"editorconfig",
+					"man",
+					"net",
+					"osc52",
+				},
+			},
+		},
+	})
 
-  if vim.v.vim_did_enter == 1 then
-    vim.schedule(load_lsp)
-  else
-    vim.api.nvim_create_autocmd("UIEnter", {
-      group = lsp_group,
-      once = true,
-      callback = function()
-        vim.schedule(load_lsp)
-      end,
-    })
-  end
+	if vim.v.vim_did_enter == 1 then
+		vim.schedule(load_lsp)
+	else
+		vim.api.nvim_create_autocmd("UIEnter", {
+			group = lsp_group,
+			once = true,
+			callback = function()
+				vim.schedule(load_lsp)
+			end,
+		})
+	end
 end
 
-
 local function replay_startup_events()
-  vim.api.nvim_clear_autocmds({ group = replay_group })
-  for _, e in ipairs(early_events) do
-    pcall(vim.api.nvim_exec_autocmds, e.event, { buffer = e.buf })
-  end
-  early_events = nil
+	vim.api.nvim_clear_autocmds({ group = replay_group })
+	for _, e in ipairs(early_events) do
+		pcall(vim.api.nvim_exec_autocmds, e.event, { buffer = e.buf })
+	end
+	early_events = nil
 end
 
 if vim.env.NVIM_ASYNC_STARTUP == "1" then
-  load()
-  vim.api.nvim_clear_autocmds({ group = replay_group })
+	load()
+	vim.api.nvim_clear_autocmds({ group = replay_group })
 else
-  vim.schedule(function()
-    load()
-    replay_startup_events()
-  end)
+	vim.schedule(function()
+		load()
+		replay_startup_events()
+	end)
 end
 
 local filetype_finalized = false
 local function final_filetype_detect()
-  if filetype_finalized then
-    return
-  end
-  filetype_finalized = true
+	if filetype_finalized then
+		return
+	end
+	filetype_finalized = true
 
-  local ok_opts, opts = pcall(require, "options")
-  if ok_opts and type(opts) == "table" and opts.load_deferred then
-    opts.load_deferred()
-  end
-  load_lsp()
+	local ok_opts, opts = pcall(require, "options")
+	if ok_opts and type(opts) == "table" and opts.load_deferred then
+		opts.load_deferred()
+	end
+	load_lsp()
 
-  vim.g.did_load_filetypes = nil
-  vim.filetype.add({
-    filename = {
-      ['compose.yaml'] = 'yaml.docker-compose',
-      ['compose.yml'] = 'yaml.docker-compose',
-      ['docker-compose.yaml'] = 'yaml.docker-compose',
-      ['docker-compose.yml'] = 'yaml.docker-compose',
-    },
-    pattern = {
-      ['.*/compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
-      ['.*/docker%-compose[^/]*%.ya?ml'] = { 'yaml.docker-compose', { priority = 10 } },
-    },
-  })
-  vim.cmd("filetype plugin indent on")
-  vim.cmd("doautoall filetypedetect BufRead")
+	vim.g.did_load_filetypes = nil
+	vim.filetype.add({
+		filename = {
+			["compose.yaml"] = "yaml.docker-compose",
+			["compose.yml"] = "yaml.docker-compose",
+			["docker-compose.yaml"] = "yaml.docker-compose",
+			["docker-compose.yml"] = "yaml.docker-compose",
+		},
+		pattern = {
+			[".*/compose[^/]*%.ya?ml"] = { "yaml.docker-compose", { priority = 10 } },
+			[".*/docker%-compose[^/]*%.ya?ml"] = { "yaml.docker-compose", { priority = 10 } },
+		},
+	})
+	vim.cmd("filetype plugin indent on")
+	vim.cmd("doautoall filetypedetect BufRead")
 end
 
 vim.api.nvim_create_autocmd("VimEnter", {
-  once = true,
-  callback = function()
-    vim.schedule(final_filetype_detect)
-  end,
+	once = true,
+	callback = function()
+		vim.schedule(final_filetype_detect)
+	end,
 })
 
 vim.opt.foldmethod = "manual"
@@ -187,18 +190,24 @@ vim.opt.foldenable = true
 vim.opt.foldlevel = 99
 
 vim.keymap.set("n", "<leader>u", function()
-  vim.cmd.packadd("nvim.undotree")
-  vim.cmd.Undotree()
+	vim.cmd.packadd("nvim.undotree")
+	vim.cmd.Undotree()
 end, { desc = "Toggle Undotree" })
 vim.keymap.set({ "n", "t" }, "<leader>ft", function()
-  local cwd = vim.fn.getcwd()
-  local q = vim.fn.shellescape(cwd)
+	local cwd = vim.fn.getcwd()
+	local q = vim.fn.shellescape(cwd)
 
-  vim.fn.system("tmux has-session -t scratch 2>/dev/null && tmux send-keys -t scratch: 'cd " ..
-    cwd:gsub("'", "'\\''") .. " && clear' C-m")
+	vim.fn.system(
+		"tmux has-session -t scratch 2>/dev/null && tmux send-keys -t scratch: 'cd "
+			.. cwd:gsub("'", "'\\''")
+			.. " && clear' C-m"
+	)
 
-  vim.fn.system(
-    "tmux display-popup -w 80% -h 80% -d " .. q ..
-    " -E 'tmux attach-session -t scratch || tmux new-session -s scratch -c " .. q .. "'"
-  )
+	vim.fn.system(
+		"tmux display-popup -w 80% -h 80% -d "
+			.. q
+			.. " -E 'tmux attach-session -t scratch || tmux new-session -s scratch -c "
+			.. q
+			.. "'"
+	)
 end, { desc = "Toggle tmux floating terminal" })
