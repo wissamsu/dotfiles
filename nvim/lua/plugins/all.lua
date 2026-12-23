@@ -46,6 +46,7 @@ return {
 		},
 	},
 	{
+		-- leader ss to submit
 		"wissamsu/sqlleet",
 		lazy = true,
 		cmd = {
