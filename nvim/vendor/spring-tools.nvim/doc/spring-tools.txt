@@ -73,7 +73,6 @@ Core:
   :SpringCommands              Saved custom command history       *SpringCommands*
   :SpringRefresh               Refresh all indexes                *SpringRefresh*
   :SpringClearCache            Clear all caches                   *SpringClearCache*
-  :SpringInit                  Spring Initializr view             *SpringInit*
   :SpringActuator              Live Actuator console              *SpringActuator*
   :SpringActuatorRefresh       Refetch live Actuator sections     *SpringActuatorRefresh*
   :SpringActuatorProfile [p|url]  Actuator base URL / remote profile *SpringActuatorProfile*
@@ -138,7 +137,6 @@ Tests       Test classes/methods with per-method results; r = rerun failed
             in the results float.
 Config      application.* properties plus @ConfigurationProperties metadata.
 Events      @Scheduled tasks, Kafka/Rabbit/JMS/SQS listeners, @EventListener.
-Init        Spring Initializr project generator.
 Actuator    Live console: health components, live beans (+static diff),
             conditions, env, configprops, loggers (set/reset), metrics
             (detail + sparkline), caches (clear), gateway routes,

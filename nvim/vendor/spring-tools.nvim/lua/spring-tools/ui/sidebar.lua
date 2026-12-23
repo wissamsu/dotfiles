@@ -13,14 +13,13 @@ M.selected_row = nil
 M.views = {}
 M.ns = vim.api.nvim_create_namespace("spring_tools_sidebar")
 
-M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "initializer", "events", "actuator", "data", "eureka" }
+M.tab_order = { "dashboard", "beans", "endpoints", "tests", "config", "events", "actuator", "data", "eureka" }
 M.tab_labels = {
   dashboard = "Dashboard",
   beans = "Beans",
   endpoints = "Endpoints",
   tests = "Tests",
   config = "Config",
-  initializer = "Initializer",
   events = "Events",
   actuator = "Actuator",
   data = "Data",
@@ -34,7 +33,6 @@ M.tab_short_labels = {
   endpoints = "Endp",
   tests = "Tests",
   config = "Conf",
-  initializer = "Init",
   events = "Evts",
   actuator = "Actr",
   data = "Data",
@@ -48,7 +46,6 @@ M.tab_keymap_names = {
   endpoints = "switch_endpoints",
   tests = "switch_tests",
   config = "switch_config",
-  initializer = "switch_init",
   events = "switch_events",
   actuator = "switch_actuator",
   data = "switch_data",
@@ -407,7 +404,6 @@ function M.setup_keymaps()
   bmap(km.switch_endpoints, [[:lua require('spring-tools.ui.sidebar').switch_view('endpoints')<CR>]])
   bmap(km.switch_tests, [[:lua require('spring-tools.ui.sidebar').switch_view('tests')<CR>]])
   bmap(km.switch_config, [[:lua require('spring-tools.ui.sidebar').switch_view('config')<CR>]])
-  bmap(km.switch_init, [[:lua require('spring-tools.ui.sidebar').switch_view('initializer')<CR>]])
   if km.switch_events then
     bmap(km.switch_events, [[:lua require('spring-tools.ui.sidebar').switch_view('events')<CR>]])
   end

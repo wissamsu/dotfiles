@@ -1106,5 +1106,41 @@ ALTER TABLE users ADD COLUMN nickname varchar(50);
   end
 end
 
+-- Lazy startup (#3): no Init tab, debounced cache writes
+do
+  local ok_sb, sidebar = pcall(require, "spring-tools.ui.sidebar")
+  check("sidebar loads", ok_sb)
+  if ok_sb then
+    local has_init = false
+    for _, t in ipairs(sidebar.tab_order) do if t == "initializer" then has_init = true end end
+    check("Init tab removed from sidebar", not has_init, table.concat(sidebar.tab_order, ","))
+    check("SpringInit command removed", vim.fn.exists(":SpringInit") == 0)
+  end
+  local utils = require("spring-tools.utils")
+  local cfg = require("spring-tools.config")
+  local old_dir = cfg.options.cache_dir
+  local old_data = utils.cache.data
+  local cdir = vim.fn.tempname() .. "/cachetest"
+  vim.fn.mkdir(cdir, "p")
+  cfg.options.cache_dir = cdir
+  utils.load_cache()
+  utils.cache.data = { sentinel_one = 1 }
+  utils.mark_dirty()
+  utils.flush_cache()
+  local f1 = table.concat(vim.fn.readfile(utils.get_cache_path()), "\n")
+  utils.cache.data.sentinel_two = 2
+  utils.mark_dirty()
+  utils.save_cache() -- debounced: should NOT be on disk yet
+  local f2 = table.concat(vim.fn.readfile(utils.get_cache_path()), "\n")
+  check("cache write debounced (not immediate)", f1:find("sentinel_one", 1, true) ~= nil
+    and f2:find("sentinel_two", 1, true) == nil, f2)
+  utils.flush_cache()
+  local f3 = table.concat(vim.fn.readfile(utils.get_cache_path()), "\n")
+  check("cache flush writes coalesced changes", f3:find("sentinel_two", 1, true) ~= nil, f3)
+  cfg.options.cache_dir = old_dir
+  utils.cache.data = old_data
+  utils.load_cache()
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end

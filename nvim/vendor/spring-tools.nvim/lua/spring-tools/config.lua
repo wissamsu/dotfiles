@@ -27,7 +27,6 @@ M.defaults = {
       switch_endpoints = "3",
       switch_tests = "4",
       switch_config = "5",
-      switch_init = "6",
       switch_events = "7",
       switch_actuator = "8",
       switch_data = "9",
@@ -100,6 +99,7 @@ M.defaults = {
   },
   indexer = {
     max_cached_files = 400, -- shared treesitter parses kept in memory
+    cache_write_debounce_ms = 1200, -- coalesce cache writes (0 = immediate)
   },
   keycloak = {
     -- All optional: defaults are detected from application config
@@ -131,7 +131,6 @@ M.defaults = {
     endpoints = "<leader>se",
     tests = "<leader>st",
     config = "<leader>sc",
-    init = "<leader>si",
     search = "<leader>ss",
   },
   telescope = {

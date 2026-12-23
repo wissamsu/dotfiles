@@ -28,7 +28,7 @@ function M.load_cache()
   return M.cache.data
 end
 
-function M.save_cache()
+local function write_cache_now()
   if not M.cache.dirty then return end
   local path = M.get_cache_path()
   vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
@@ -45,11 +45,62 @@ function M.save_cache()
   end
 end
 
+local save_timer = nil
+
+--- Write the cache to disk immediately (cancels any pending debounce).
+function M.flush_cache()
+  if save_timer then
+    pcall(function() save_timer:stop(); save_timer:close() end)
+    save_timer = nil
+  end
+  write_cache_now()
+end
+
+--- Save the cache, debounced (#3): repeated calls within
+--- indexer.cache_write_debounce_ms (default 1200) coalesce into one
+--- write. Pass { immediate = true } to write now.
+function M.save_cache(opts)
+  if not M.cache.dirty then return end
+  local ms = 1200
+  local idx = config.options and config.options.indexer
+  if idx and idx.cache_write_debounce_ms ~= nil then ms = idx.cache_write_debounce_ms end
+  if (opts and opts.immediate) or not ms or ms <= 0 then
+    M.flush_cache()
+    return
+  end
+  if save_timer then
+    pcall(function() save_timer:stop(); save_timer:close() end)
+    save_timer = nil
+  end
+  local timer = vim.uv.new_timer()
+  if not timer then
+    M.flush_cache()
+    return
+  end
+  save_timer = timer
+  timer:start(ms, 0, function()
+    vim.schedule(function()
+      save_timer = nil
+      pcall(function() timer:close() end)
+      M.flush_cache()
+    end)
+  end)
+end
+
 function M.invalidate_cache()
   M.cache.data = {}
   M.cache.dirty = true
-  M.save_cache()
+  M.flush_cache()
 end
+
+-- Always persist pending (debounced) cache writes on exit.
+pcall(function()
+  local grp = vim.api.nvim_create_augroup("SpringToolsCacheFlush", { clear = true })
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = grp,
+    callback = function() M.flush_cache() end,
+  })
+end)
 
 function M.mark_dirty()
   M.cache.dirty = true
