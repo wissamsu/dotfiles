@@ -1,4 +1,6 @@
 exec_always autotiling
+exec foot --server
+exec tmux new-session -d -s main
 seat seat0 hide_cursor when-typing enable
 client.focused          #888888  #888888  #ffffff  #888888  #888888
 client.focused_inactive #444444  #444444  #cdd6f4  #444444  #444444
@@ -33,7 +35,7 @@ bindsym XF86KbdBrightnessUp exec sudo -n /usr/local/bin/kbd-brightness up
 bindsym XF86KbdBrightnessDown exec sudo -n /usr/local/bin/kbd-brightness down
 
 # Terminal
-bindsym $mod+Return exec foot
+bindsym $mod+Return exec footclient
 
 # App launcher
 bindsym $mod+d exec wofi --show drun
