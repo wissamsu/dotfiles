@@ -82,6 +82,9 @@ local function load()
 	require("options")
 	require("mappings")
 	require("gh_workflows")
+	pcall(function()
+		require("drools_on_save").setup()
+	end)
 
 	vim.go.loadplugins = true
 

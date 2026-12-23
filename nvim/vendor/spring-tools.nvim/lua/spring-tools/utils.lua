@@ -237,6 +237,49 @@ function M.find_java_files(dir)
   return M.find_files(dir, { "*.java", "*.kt" })
 end
 
+--- Async file discovery (#8): runs `find` in a background job so a large
+--- repo never freezes the UI. cb(files) is always called via vim.schedule
+--- with a sorted list and the same exclusions as find_files(). Falls back
+--- to the synchronous scan if `find` is unavailable.
+function M.find_files_async(dir, patterns, cb)
+  dir = dir or vim.fn.getcwd()
+  if vim.fn.executable("find") ~= 1 or not patterns or #patterns == 0 then
+    vim.schedule(function() cb(M.find_files(dir, patterns or {})) end)
+    return -1
+  end
+  local cmd = { "find", dir, "-type", "f", "(" }
+  for i, pat in ipairs(patterns) do
+    if i > 1 then cmd[#cmd + 1] = "-o" end
+    cmd[#cmd + 1] = "-name"; cmd[#cmd + 1] = pat
+  end
+  cmd[#cmd + 1] = ")"
+  local out = {}
+  return M.job_start(cmd, {
+    on_stdout = function(_, data)
+      if data then
+        for _, l in ipairs(data) do if l ~= "" then out[#out + 1] = l end end
+      end
+    end,
+    on_exit = function(_, code)
+      vim.schedule(function()
+        if code ~= 0 and #out == 0 then
+          cb(M.find_files(dir, patterns))
+          return
+        end
+        local files, seen = {}, {}
+        for _, f in ipairs(out) do
+          if not seen[f] and vim.fn.isdirectory(f) == 0 and not is_excluded_path(f) then
+            seen[f] = true
+            files[#files + 1] = f
+          end
+        end
+        table.sort(files)
+        cb(files)
+      end)
+    end,
+  })
+end
+
 function M.find_source_files(dir)
   return M.find_java_files(dir)
 end

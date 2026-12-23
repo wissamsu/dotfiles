@@ -97,7 +97,7 @@ function M.build_index(root)
 
   for _, file in ipairs(utils.find_java_files(root)) do
     mtimes[file] = vim.fn.getftime(file)
-    local parsed = jp.parse_file(file)
+    local parsed = jp.parse_file_cached(file)
     if parsed then
       for _, method in ipairs(jp.collect_methods(parsed)) do
         for _, ann in ipairs(method.annotations or {}) do
@@ -136,7 +136,7 @@ function M.build_index(root)
           end
         end
       end
-      parsed:cleanup()
+      -- shared parse: cache owns cleanup (indexer)
     end
   end
 

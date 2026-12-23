@@ -88,6 +88,70 @@ function M.parse_file(file_path)
   return M.parse_lines(lines)
 end
 
+-- Shared parse cache (#1): beans/endpoints/aspects/security all need the
+-- same treesitter parse of a file. parse_file_cached returns one shared
+-- parsed object per (file, mtime, size); callers must NOT call cleanup()
+-- on it — the cache owns the scratch buffer and cleans up when the file
+-- changes or the entry is evicted (FIFO, capped by
+-- config.options.indexer.max_cached_files, default 400).
+M._parse_cache = {}
+M._parse_cache_order = {}
+
+local function cache_key(file_path)
+  local stat = vim.uv.fs_stat(file_path)
+  local mtime = vim.fn.getftime(file_path)
+  local size = stat and stat.size or -1
+  return mtime .. ":" .. size, mtime
+end
+
+function M.parse_file_cached(file_path)
+  local key, mtime = cache_key(file_path)
+  local entry = M._parse_cache[file_path]
+  if entry and entry.key == key then
+    return entry.parsed
+  end
+  if entry and entry.parsed then pcall(function() entry.parsed:cleanup() end) end
+  local parsed = M.parse_file(file_path)
+  if not parsed then
+    M._parse_cache[file_path] = nil
+    return nil
+  end
+  local cap = 400
+  local ok_cfg, cfg = pcall(require, "spring-tools.config")
+  if ok_cfg and cfg.options and cfg.options.indexer then
+    cap = cfg.options.indexer.max_cached_files or cap
+  end
+  if cap and cap > 0 then
+    while #M._parse_cache_order >= cap do
+      local oldest = table.remove(M._parse_cache_order, 1)
+      if oldest == file_path then break end
+      local old = M._parse_cache[oldest]
+      if old and old.parsed then pcall(function() old.parsed:cleanup() end) end
+      M._parse_cache[oldest] = nil
+    end
+    M._parse_cache_order[#M._parse_cache_order + 1] = file_path
+  end
+  M._parse_cache[file_path] = { key = key, mtime = mtime, parsed = parsed }
+  return parsed
+end
+
+function M.invalidate_parse_cache(file_path)
+  if file_path then
+    local e = M._parse_cache[file_path]
+    if e and e.parsed then pcall(function() e.parsed:cleanup() end) end
+    M._parse_cache[file_path] = nil
+    for i, f in ipairs(M._parse_cache_order) do
+      if f == file_path then table.remove(M._parse_cache_order, i); break end
+    end
+  else
+    for _, e in pairs(M._parse_cache) do
+      if e.parsed then pcall(function() e.parsed:cleanup() end) end
+    end
+    M._parse_cache = {}
+    M._parse_cache_order = {}
+  end
+end
+
 function M.parse_lines(lines, filetype)
   if filetype == "kotlin" or filetype == "kt" then
     return kotlin_parser().parse_lines(lines)

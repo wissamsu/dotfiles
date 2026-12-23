@@ -274,31 +274,51 @@ end
 
 local function scan_file_topics(file, lines, acc)
   local consts = constants_of(lines)
-  local function add(name, kind, i)
+  local function add(name, kind, i, group)
     if not name or name == "" then return end
     local e = acc[name]
-    if not e then e = { name = name, file = file, line = i, kinds = {} }; acc[name] = e end
+    if not e then e = { name = name, file = file, line = i, kinds = {}, groups = {} }; acc[name] = e end
     e.kinds[kind] = true
+    if group and group ~= "" then e.groups[group] = true end
+  end
+  local function group_of(w)
+    local g = w:match('groupId%s*=%s*"([^"]+)"')
+      or w:match("groupId%s*=%s*([A-Za-z_][%w_]*)")
+    if g and not g:match("^%w+$") then return g end
+    if g then return resolve_token(g, consts) or g end
+    return nil
   end
   for i, line in ipairs(lines) do
     local w = window(lines, i, 4)
     -- @KafkaListener(topics = {...} | "x" | CONST) / shorthand / topicPattern
     if w:find("@KafkaListener", 1, true) then
-      local seg = w:match("topics%s*=%s*(.-)%)") or w:match("topics%s*=%s*(.-)%,")
-      if seg then
+      local grp = group_of(w)
+      -- topics = { "a", "b" } | topics = "a" | topics = CONST
+      -- (stop before groupId etc: only take the brace list / first value)
+      local brace = w:match('topics%s*=%s*(%b{})')
+      local single = w:match('topics%s*=%s*"([^"]+)"')
+      local tok = w:match("topics%s*=%s*([A-Za-z_][%w_]*)")
+      if brace then
         local got = false
-        for _, s in ipairs(quoted_strings(seg)) do add(s, "listener", i); got = true end
+        for _, s in ipairs(quoted_strings(brace)) do add(s, "listener", i, grp); got = true end
         if not got then
-          for tok in seg:gmatch("[A-Za-z_][%w_]*") do
-            local v = resolve_token(tok, consts)
-            if v then add(v, "listener", i); got = true end
+          for t2 in brace:gmatch("[A-Za-z_][%w_]*") do
+            local v = resolve_token(t2, consts)
+            if v then add(v, "listener", i, grp) end
           end
         end
+      elseif single then
+        add(single, "listener", i, grp)
+      elseif tok then
+        local v = resolve_token(tok, consts)
+        if v then add(v, "listener", i, grp) end
       else
-        for _, s in ipairs(quoted_strings(w:match("@KafkaListener%s*%((.-)%)") or "")) do add(s, "listener", i) end
+        -- shorthand @KafkaListener("a") / @KafkaListener(value = "a")
+        local seg = w:match("@KafkaListener%s*%(%s*\"([^\"]+)\"") or w:match('value%s*=%s*"([^"]+)"')
+        if seg then add(seg, "listener", i, grp) end
       end
       local pat = w:match("topicPattern%s*=%s*\"([^\"]+)\"")
-      if pat then add(pat, "pattern", i) end
+      if pat then add(pat, "pattern", i, grp) end
     end
     -- new NewTopic("x", ...) / TopicBuilder.name("x")
     local nt = w:match("NewTopic%s*%(%s*\"([^\"]+)\"") or w:match("TopicBuilder%.name%(%s*\"([^\"]+)\"")
@@ -467,6 +487,10 @@ function M.scan_root(root, force)
     for k in pairs(e.kinds) do kinds[#kinds + 1] = k end
     table.sort(kinds)
     e.kinds = kinds
+    local groups = {}
+    for g in pairs(e.groups or {}) do groups[#groups + 1] = g end
+    table.sort(groups)
+    e.groups = groups
     e.broker = brokers[1]
     topics[#topics + 1] = e
   end
@@ -831,6 +855,181 @@ function M.websocket_plan(entry, opts)
     return { cmd = cmd, url = url }
   end
   return nil, "Neither python3 nor websocat is available for a WebSocket tail."
+end
+
+-- ---------------------------------------------------------------------------
+-- Consumer-group lag + code-vs-broker drift (#6)
+-- ---------------------------------------------------------------------------
+
+--- Consumer groups referenced by @KafkaListener(groupId=...) in a scan.
+function M.consumer_groups()
+  local seen, out = {}, {}
+  for _, t in ipairs(M.topics or {}) do
+    for _, g in ipairs(t.groups or {}) do
+      if not seen[g] then seen[g] = true; out[#out + 1] = g end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+--- Pure: parse `kafka-consumer-groups.sh --describe --group X` output.
+--- Columns: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID
+function M.parse_lag_output(lines)
+  local rows = {}
+  for _, line in ipairs(lines or {}) do
+    local group, topic, part, cur, endoff, lag, consumer =
+      line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+    if group and group ~= "GROUP" then
+      rows[#rows + 1] = {
+        group = group, topic = topic, partition = part,
+        current = tonumber(cur), log_end = tonumber(endoff),
+        lag = tonumber(lag), consumer = consumer ~= "-" and consumer or nil,
+      }
+    end
+  end
+  return rows
+end
+
+--- Pure: compare topic names used in code vs topics on the broker.
+--- Returns { missing_on_broker = {}, only_on_broker = {} } (sorted).
+function M.compare_drift(code_topics, live_topics)
+  local code, live = {}, {}
+  for _, t in ipairs(code_topics or {}) do code[t] = true end
+  for _, t in ipairs(live_topics or {}) do live[t] = true end
+  local missing, only = {}, {}
+  for t in pairs(code) do if not live[t] then missing[#missing + 1] = t end end
+  for t in pairs(live) do if not code[t] then only[#only + 1] = t end end
+  table.sort(missing); table.sort(only)
+  return { missing_on_broker = missing, only_on_broker = only }
+end
+
+--- Plan a lag query for one consumer group (container mode only;
+--- kafka-consumer-groups needs broker tooling).
+function M.kafka_lag_plan(group, broker, container)
+  broker = broker or M.brokers[1]
+  container = container or M.find_kafka_container(broker)
+  if not container then return nil, "No running Kafka container found. Start the broker (docker compose up -d)." end
+  local cmd = {
+    "docker", "exec", container, kafka_script(broker, "kafka-consumer-groups.sh"),
+    "--bootstrap-server", "localhost:" .. tostring(broker and broker.container_port or 9092),
+    "--describe", "--group", group,
+  }
+  return { cmd = cmd, container = container, group = group }
+end
+
+local function show_lines(lines, title)
+  require("spring-tools.ui.output").show(lines, title)
+end
+
+--- Async lag fetch with loading indicator. cb(rows, err).
+function M.run_kafka_lag(group, root, cb)
+  local loading_mod = require("spring-tools.ui.loading")
+  M.scan_root(root)
+  group = group or M.consumer_groups()[1]
+  if not group then
+    utils.notify("No @KafkaListener groupId found in code (pass a group: :SpringKafkaLag <group>)", vim.log.levels.WARN)
+    if cb then cb(nil, "no group") end
+    return
+  end
+  local plan, err = M.kafka_lag_plan(group, M.brokers[1])
+  if not plan then
+    utils.notify(err, vim.log.levels.WARN)
+    if cb then cb(nil, err) end
+    return
+  end
+  local lh = loading_mod.start("Fetching consumer lag for " .. group .. "…")
+  local out = {}
+  utils.job_start(plan.cmd, {
+    on_stdout = function(_, data)
+      if data then for _, l in ipairs(data) do out[#out + 1] = l end end
+    end,
+    on_stderr = function(_, data)
+      if data then for _, l in ipairs(data) do if l ~= "" then out[#out + 1] = l end end end
+    end,
+    on_exit = function(_, code)
+      vim.schedule(function()
+        lh.stop()
+        if code ~= 0 and #out == 0 then
+          local e = "kafka-consumer-groups failed (exit " .. code .. ")"
+          utils.notify(e, vim.log.levels.ERROR)
+          if cb then cb(nil, e) end
+          return
+        end
+        local rows = M.parse_lag_output(out)
+        local lines = { "Consumer group lag: " .. group, "" }
+        local total = 0
+        if #rows == 0 then
+          lines[#lines + 1] = "(no offsets reported — group may not have consumed yet, or does not exist on the broker)"
+          lines[#lines + 1] = ""
+          for _, l in ipairs(out) do lines[#lines + 1] = l end
+        else
+          lines[#lines + 1] = ("%-36s %10s %12s %10s  %s"):format("TOPIC", "PART", "CURRENT", "LAG", "CONSUMER")
+          for _, r in ipairs(rows) do
+            total = total + (r.lag or 0)
+            lines[#lines + 1] = ("%-36s %10s %12s %10s  %s"):format(
+              r.topic, tostring(r.partition), tostring(r.current or "?"), tostring(r.lag or "?"), r.consumer or "-")
+          end
+        end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "Total lag: " .. total
+        show_lines(lines, "Kafka lag: " .. group)
+        if cb then cb(rows) end
+      end)
+    end,
+  })
+end
+
+--- Async drift check: code topics vs live broker topic list.
+function M.run_kafka_drift(root, cb)
+  local loading_mod = require("spring-tools.ui.loading")
+  local result = M.scan_root(root)
+  local code_topics = {}
+  for _, t in ipairs(result.topics or {}) do code_topics[#code_topics + 1] = t.name end
+  local plan, err = M.kafka_list_plan(result.brokers and result.brokers[1] or nil)
+  if not plan then
+    utils.notify(err, vim.log.levels.WARN)
+    if cb then cb(nil, err) end
+    return
+  end
+  local lh = loading_mod.start("Listing broker topics for drift check…")
+  local out = {}
+  utils.job_start(plan.cmd, {
+    on_stdout = function(_, data)
+      if data then for _, l in ipairs(data) do out[#out + 1] = l end end
+    end,
+    on_stderr = function(_, data)
+      if data then for _, l in ipairs(data) do if l ~= "" then out[#out + 1] = l end end end
+    end,
+    on_exit = function(_, code)
+      vim.schedule(function()
+        lh.stop()
+        if code ~= 0 then
+          local e = "listing broker topics failed (exit " .. code .. ")"
+          utils.notify(e, vim.log.levels.ERROR)
+          if cb then cb(nil, e) end
+          return
+        end
+        local live = {}
+        for _, l in ipairs(out) do
+          -- kafka-topics --list: one topic per line. kcat -L: `topic "name" ...`
+          local t = l:match('^%s*topic%s+"([^"]+)"') or l:gsub("^%s+", ""):gsub("%s+$", ""):match("^(%S+)")
+          if t and t ~= "" and t ~= "topic" then live[#live + 1] = t end
+        end
+        local drift = M.compare_drift(code_topics, live)
+        local lines = { "Kafka topic drift (code vs broker)", "" }
+        lines[#lines + 1] = "In code but NOT on broker (missing — app will fail or auto-create may be off):"
+        if #drift.missing_on_broker == 0 then lines[#lines + 1] = "  (none)" end
+        for _, t in ipairs(drift.missing_on_broker) do lines[#lines + 1] = "  ! " .. t end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "On broker but NOT in code (informational):"
+        if #drift.only_on_broker == 0 then lines[#lines + 1] = "  (none)" end
+        for _, t in ipairs(drift.only_on_broker) do lines[#lines + 1] = "  - " .. t end
+        show_lines(lines, "Kafka drift")
+        if cb then cb(drift) end
+      end)
+    end,
+  })
 end
 
 return M

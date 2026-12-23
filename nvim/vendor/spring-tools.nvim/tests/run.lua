@@ -950,5 +950,161 @@ if ok_red then
   end
 end
 
+-- New features: shared parse cache, loading, Keycloak, security map,
+-- Kafka lag/drift, gateway trace, schema drift
+do
+  local ok_idx, indexer = pcall(require, "spring-tools.indexer")
+  check("indexer loads (shared parse)", ok_idx)
+  if ok_idx then
+    local f = fixtures .. "/java/com/example/UserController.java"
+    local p1 = indexer.parsed(f)
+    local p2 = indexer.parsed(f)
+    check("shared parse returns same object", p1 ~= nil and p1 == p2)
+    indexer.invalidate(f)
+    local p3 = indexer.parsed(f)
+    check("shared parse re-parses after invalidate", p3 ~= nil and p3 ~= p1)
+    if p3 then jp.find_package_name(p3) end
+  end
+
+  local ok_load, loading = pcall(require, "spring-tools.ui.loading")
+  check("loading module loads", ok_load)
+  if ok_load then
+    local lh = loading.start("testing…")
+    check("loading active after start", loading.active() == true)
+    lh.set("still testing…")
+    lh.stop()
+    lh.stop() -- idempotent
+    check("loading inactive after stop", loading.active() == false)
+  end
+
+  local ok_kc, kc = pcall(require, "spring-tools.keycloak")
+  check("keycloak module loads", ok_kc)
+  if ok_kc then
+    check("keycloak realm_of", kc.realm_of("http://localhost:8180/realms/myrealm") == "myrealm")
+    check("keycloak token_url_of", kc.token_url_of("http://h:1/realms/r")
+      == "http://h:1/realms/r/protocol/openid-connect/token")
+    local payload = vim.base64.encode('{"exp":9999999999,"sub":"u1"}'):gsub("+", "-"):gsub("/", "_"):gsub("=+$", "")
+    local tok = "aaa." .. payload .. ".ccc"
+    local dec = kc.decode_jwt(tok)
+    check("keycloak jwt decode", dec ~= nil and dec.exp == 9999999999 and dec.sub == "u1", vim.inspect(dec))
+    check("keycloak token_valid far future", kc.token_valid({ access_token = tok, expires_at = 9999999999 }) == true)
+    check("keycloak token_valid expired", kc.token_valid({ access_token = tok, expires_at = 1 }) == false)
+    local cmd, err = kc.build_token_args({
+      token_url = "http://h/realms/r/protocol/openid-connect/token",
+      grant_type = "password", username = "alice", password = "secret", client_id = "app",
+    })
+    local joined = cmd and table.concat(cmd, " ") or ""
+    check("keycloak password grant args", cmd ~= nil and joined:find("grant_type=password", 1, true) ~= nil
+      and joined:find("username=alice", 1, true) ~= nil and joined:find("client_id=app", 1, true) ~= nil, tostring(err))
+    local cmd2 = kc.build_token_args({
+      token_url = "http://h/t", grant_type = "client_credentials", client_id = "svc", client_secret = "shh",
+    })
+    local j2 = cmd2 and table.concat(cmd2, " ") or ""
+    check("keycloak client_credentials args", j2:find("grant_type=client_credentials", 1, true) ~= nil
+      and j2:find("client_secret=shh", 1, true) ~= nil)
+    local _, err3 = kc.build_token_args({ token_url = "http://h/t", client_id = "x" })
+    check("keycloak no-grant error", err3 ~= nil)
+    kc.clear()
+    check("keycloak clear", kc._token == nil)
+    check("keycloak status empty", kc.status():find("No Keycloak token") ~= nil)
+  end
+
+  local ok_sm, sm = pcall(require, "spring-tools.security_map")
+  check("security_map loads", ok_sm)
+  if ok_sm then
+    local rules = sm.scan_chain_lines({
+      ".requestMatchers(\"/api/admin/**\")",
+      ".hasRole(\"ADMIN\")",
+      ".requestMatchers(\"/public/**\").permitAll()",
+      ".anyRequest().authenticated()",
+    }, "C.java")
+    check("security chain rules parsed", #rules == 3, #rules)
+    local r1 = sm.chain_requirement("/api/admin/users", rules)
+    check("security chain admin match", r1 ~= nil and r1.requirement == "hasRole('ADMIN')", vim.inspect(r1))
+    local r2 = sm.chain_requirement("/public/x", rules)
+    check("security chain permitAll", r2 ~= nil and r2.requirement == "permitAll")
+    local r3 = sm.chain_requirement("/other", rules)
+    check("security chain fallback authenticated", r3 ~= nil and r3.requirement == "authenticated")
+    local items = sm.build(fixtures .. "/java")
+    local has_role = false
+    for _, it in ipairs(items) do
+      if it.label:find("GET /api/users/%{id}") and it.requirement and it.requirement:find("ADMIN") then has_role = true end
+    end
+    check("security map joins endpoint roles", has_role, vim.inspect(items[1] and items[1].label))
+  end
+
+  local ok_msg, msg = pcall(require, "spring-tools.messaging")
+  check("messaging loads with lag/drift", ok_msg and msg.parse_lag_output ~= nil and msg.compare_drift ~= nil)
+  if ok_msg then
+    local rows = msg.parse_lag_output({
+      "GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID  HOST  CLIENT-ID",
+      "orders-group    orders          0          120             125             5    consumer-1   /x    c1",
+      "orders-group    orders          1          50              50              0    -            /x    c1",
+    })
+    check("kafka lag parse", #rows == 2 and rows[1].lag == 5 and rows[1].topic == "orders"
+      and rows[2].consumer == nil, vim.inspect(rows))
+    local drift = msg.compare_drift({ "orders", "ghost" }, { "orders", "extra" })
+    check("kafka drift compare", #drift.missing_on_broker == 1 and drift.missing_on_broker[1] == "ghost"
+      and #drift.only_on_broker == 1 and drift.only_on_broker[1] == "extra", vim.inspect(drift))
+    local plan = msg.kafka_lag_plan("g1", { container_port = 9092, image = "apache/kafka" }, "fake-broker")
+    check("kafka lag plan in container", plan ~= nil and plan.cmd[1] == "docker"
+      and table.concat(plan.cmd, " "):find("kafka%-consumer%-groups") ~= nil, vim.inspect(plan and plan.cmd))
+    local found_groups = msg.scan_root(fixtures .. "/java")
+    check("kafka scan still works", found_groups ~= nil and found_groups.topics ~= nil)
+  end
+
+  local ok_gt, gt = pcall(require, "spring-tools.gateway_trace")
+  check("gateway_trace loads", ok_gt)
+  if ok_gt then
+    check("gateway path wildcards", gt.path_matches("/api/orders/**", "/api/orders/42")
+      and gt.path_matches("/api/*/detail", "/api/x/detail")
+      and not gt.path_matches("/api/orders/**", "/api/users"))
+    local routes = {
+      { id = "orders", uri = "lb://orders-service", predicates = { { name = "Path", args = { values = { "/api/orders/**" } } } } },
+      { id = "all", uri = "lb://fallback", predicates = { { name = "Path", args = { values = { "/**" } } } } },
+    }
+    local r, pat = gt.match_route("/api/orders/9", routes)
+    check("gateway match longest", r ~= nil and r.id == "orders" and pat == "/api/orders/**", vim.inspect(r))
+    check("gateway service_of_uri", gt.service_of_uri("lb://orders-service") == "orders-service")
+    local r2 = gt.match_route("/nope", { routes[1] })
+    check("gateway no match", r2 == nil)
+  end
+
+  local ok_sd, sd = pcall(require, "spring-tools.schema_drift")
+  check("schema_drift loads", ok_sd)
+  if ok_sd then
+    check("schema snake_case", sd.snake("createdAt") == "created_at" and sd.snake("UserOrder") == "user_order")
+    local schema = sd.parse_sql_columns([[
+CREATE TABLE users (
+  id bigint PRIMARY KEY,
+  email varchar(255) NOT NULL,
+  created_at timestamp,
+  PRIMARY KEY (id)
+);
+ALTER TABLE users ADD COLUMN nickname varchar(50);
+]])
+    check("schema parse create+alter", schema.users ~= nil and schema.users.email == true
+      and schema.users.created_at == true and schema.users.nickname == true
+      and schema.users.primary == nil, vim.inspect(schema))
+    local issues, okd = sd.compare({
+      { name = "User", table = "users", fields = { { name = "id", relation = "id" }, { name = "email" }, { name = "age" } } },
+      { name = "Ghost", fields = {} },
+    }, schema)
+    local kinds = {}
+    for _, i in ipairs(issues) do kinds[i.kind .. ":" .. (i.column or i.table)] = true end
+    check("schema drift compare", okd == true and kinds["missing_column:age"] == true
+      and kinds["missing_table:ghost"] == true, vim.inspect(issues))
+  end
+
+  -- commands registered (needs a real setup() first)
+  local ok_setup = pcall(function() require("spring-tools").setup({}) end)
+  check("setup() runs", ok_setup)
+  for _, c in ipairs({ "SpringKeycloakToken", "SpringKeycloakStatus", "SpringKeycloakClear",
+    "SpringSecurityMap", "SpringSchemaDrift", "SpringGatewayTrace",
+    "SpringKafkaLag", "SpringKafkaDrift", "SpringKafkaGroups", "SpringWarmIndex" }) do
+    check("command exists: " .. c, vim.fn.exists(":" .. c) == 2)
+  end
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end

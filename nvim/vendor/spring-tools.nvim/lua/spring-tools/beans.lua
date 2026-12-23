@@ -26,6 +26,24 @@ function M.build_index(dir)
         break
       end
     end
+    -- notice new/deleted files too: stored signature is file->mtime for
+    -- every scanned file (separate key keeps the array cache JSON-safe)
+    if valid then
+      local sig = utils.cache.data[cache_key .. ":files"]
+      if not sig then
+        valid = false
+      else
+        local current = utils.find_java_files(project_root)
+        local n = 0
+        for _ in pairs(sig) do n = n + 1 end
+        if n ~= #current then valid = false end
+        if valid then
+          for _, f in ipairs(current) do
+            if sig[f] == nil or utils.file_modified_since(f, sig[f]) then valid = false; break end
+          end
+        end
+      end
+    end
     if valid then
       M.beans = cached
       M.index_built = true
@@ -36,9 +54,11 @@ function M.build_index(dir)
   local java_files = utils.find_java_files(project_root)
   local deps_by_class = {}
   local annotations_by_class = {}
+  local filesig = {}
   for _, file in ipairs(java_files) do
     local mtime = vim.fn.getftime(file)
-    local parsed = jp.parse_file(file)
+    filesig[file] = mtime
+    local parsed = jp.parse_file_cached(file)
     if not parsed then goto continue end
 
     for _, t in ipairs(jp.collect_types(parsed)) do
@@ -75,7 +95,7 @@ function M.build_index(dir)
       })
     end
 
-    parsed:cleanup()
+    -- shared parse: cache owns cleanup (indexer)
     ::continue::
   end
 
@@ -102,6 +122,7 @@ function M.build_index(dir)
 
   if not utils.cache.data then utils.cache.data = {} end
   utils.cache.data[cache_key] = M.beans
+  utils.cache.data[cache_key .. ":files"] = filesig
   utils.mark_dirty()
   utils.save_cache()
 

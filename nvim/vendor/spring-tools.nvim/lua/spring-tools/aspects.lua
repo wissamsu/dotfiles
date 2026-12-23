@@ -26,10 +26,20 @@ M.annotations = {
 
 M.items = {}
 
-local function cache_valid(cached)
+local function cache_valid(cached, root)
   if not cached or not cached.mtimes then return false end
   for file, mtime in pairs(cached.mtimes) do
     if utils.file_modified_since(file, mtime) then return false end
+  end
+  -- also notice new/deleted files (mtime check alone misses them)
+  if root then
+    local current = utils.find_java_files(root)
+    local n = 0
+    for _ in pairs(cached.mtimes) do n = n + 1 end
+    if n ~= #current then return false end
+    for _, f in ipairs(current) do
+      if cached.mtimes[f] == nil then return false end
+    end
   end
   return true
 end
@@ -40,14 +50,14 @@ function M.build_index(root)
   if not root then return M.items end
   local cache_key = "aspects_index_v1:" .. root
   local cached = utils.cache.data and utils.cache.data[cache_key]
-  if cached and cache_valid(cached) then
+  if cached and cache_valid(cached, root) then
     M.items = cached.items or {}
     return M.items
   end
   local mtimes = {}
   for _, file in ipairs(utils.find_java_files(root)) do
     mtimes[file] = vim.fn.getftime(file)
-    local parsed = jp.parse_file(file)
+    local parsed = jp.parse_file_cached(file)
     if parsed then
       local function collect(ann_list, owner_name, owner_line, target_kind)
         for _, ann in ipairs(ann_list or {}) do
@@ -76,7 +86,7 @@ function M.build_index(root)
         local it = M.items[#M.items]
         if it and m.parent_name then it.type_name = m.parent_name; it.name = m.parent_name .. "." .. m.name end
       end
-      parsed:cleanup()
+      -- shared parse: cache owns cleanup (indexer)
     end
   end
   table.sort(M.items, function(a, b)

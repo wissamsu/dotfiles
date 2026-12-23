@@ -312,6 +312,19 @@ function M._send_resolved(endpoint, extra_args, path)
     if missing and #missing > 0 then
       utils.notify("Unresolved variables: " .. table.concat(missing, ", ") .. " (set them in .env)", vim.log.levels.WARN)
     end
+    -- Keycloak: attach a fresh token fetched via :SpringKeycloakToken
+    -- (auto_attach, unless the user already typed an Authorization header).
+    local kc_cfg = config.options.keycloak
+    if kc_cfg and kc_cfg.auto_attach ~= false and not extra_args:lower():find("authorization", 1, true) then
+      local ok_kc, kc = pcall(require, "spring-tools.keycloak")
+      if ok_kc and kc._token then
+        if kc.token_valid(kc._token) then
+          extra_args = extra_args .. " -H 'Authorization: Bearer " .. kc._token.access_token .. "'"
+        else
+          utils.notify("Keycloak token expired — run :SpringKeycloakToken", vim.log.levels.WARN)
+        end
+      end
+    end
   end
   local cmd = string.format(
     "curl -s --connect-timeout 5 --max-time 30 -w '\\n\\n--- RESPONSE ---\\nHTTP_CODE:%%{http_code}\\nTIME:%%{time_total}s\\nSIZE:%%{size_download} bytes' %s -X %s '%s'",

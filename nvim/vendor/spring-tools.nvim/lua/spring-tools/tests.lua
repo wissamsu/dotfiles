@@ -245,12 +245,12 @@ function M.find_test_methods(dir)
 
   for _, file in ipairs(java_files) do
     local mtime = vim.fn.getftime(file)
-    local parsed = jp.parse_file(file)
+    local parsed = jp.parse_file_cached(file)
     if not parsed then goto continue end
 
     local test_methods = jp.find_test_methods_in_file(parsed)
     if #test_methods == 0 then
-      parsed:cleanup()
+      -- shared parse: cache owns cleanup (indexer)
       goto continue
     end
 
@@ -272,7 +272,7 @@ function M.find_test_methods(dir)
     })
     mtimes[file] = mtime
 
-    parsed:cleanup()
+    -- shared parse: cache owns cleanup (indexer)
     ::continue::
   end
 

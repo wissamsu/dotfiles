@@ -177,7 +177,7 @@ function M.determine_method(mapping_type, annotation_line)
   return default_method
 end
 
-local function cache_is_valid(cached)
+local function cache_is_valid(cached, project_root)
   for _, list in ipairs({ cached.rest or {}, cached.grpc or {}, cached.graphql or {} }) do
     for _, entry in ipairs(list) do
       if utils.file_modified_since(entry.file, entry.mtime) then
@@ -188,6 +188,18 @@ local function cache_is_valid(cached)
   for _, entry in ipairs(cached.schema_files or {}) do
     if utils.file_modified_since(entry.file, entry.mtime) then
       return false
+    end
+  end
+  -- notice new/deleted source files (stored file->mtime signature)
+  if project_root then
+    local sig = cached.files
+    if not sig then return false end
+    local current = utils.find_java_files(project_root)
+    local n = 0
+    for _ in pairs(sig) do n = n + 1 end
+    if n ~= #current then return false end
+    for _, f in ipairs(current) do
+      if sig[f] == nil or utils.file_modified_since(f, sig[f]) then return false end
     end
   end
   return true
@@ -202,7 +214,7 @@ function M.scan_endpoints(dir)
 
   local cache_key = "endpoint_index_v3:" .. project_root
   local cached = utils.cache.data and utils.cache.data[cache_key]
-  if cached and type(cached) == "table" and cached.rest and cache_is_valid(cached) then
+  if cached and type(cached) == "table" and cached.rest and cache_is_valid(cached, project_root) then
     M.endpoints = cached.rest
     M.feign_clients = cached.feign or {}
     M.grpc_endpoints = cached.grpc or {}
@@ -223,9 +235,11 @@ function M.scan_endpoints(dir)
   local graphql_code = {}
 
   local java_files = utils.find_java_files(project_root)
+  local filesig = {}
   for _, file in ipairs(java_files) do
     local mtime = vim.fn.getftime(file)
-    local parsed = jp.parse_file(file)
+    filesig[file] = mtime
+    local parsed = jp.parse_file_cached(file)
     if not parsed then goto continue end
 
     for _, ep in ipairs(jp.find_endpoints(parsed, file)) do
@@ -247,7 +261,7 @@ function M.scan_endpoints(dir)
       table.insert(graphql_code, ep)
     end
 
-    parsed:cleanup()
+    -- shared parse: cache owns cleanup (indexer)
     ::continue::
   end
 
@@ -285,6 +299,7 @@ function M.scan_endpoints(dir)
     grpc = M.grpc_endpoints,
     graphql = M.graphql_endpoints,
     schema_files = schema_watch,
+    files = filesig,
   }
   utils.mark_dirty()
   utils.save_cache()

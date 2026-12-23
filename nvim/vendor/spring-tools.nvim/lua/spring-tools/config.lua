@@ -98,6 +98,29 @@ M.defaults = {
     port = 5005,
     vm_args = "",
   },
+  indexer = {
+    max_cached_files = 400, -- shared treesitter parses kept in memory
+  },
+  keycloak = {
+    -- All optional: defaults are detected from application config
+    -- (spring.security.oauth2.resourceserver.jwt.issuer-uri,
+    --  spring.security.oauth2.client.registration.<name>.*,
+    --  keycloak.auth-server-url + keycloak.realm).
+    issuer = nil,        -- e.g. "http://localhost:8180/realms/myrealm"
+    token_url = nil,     -- override; default <issuer>/protocol/openid-connect/token
+    client_id = nil,
+    client_secret = nil,
+    client_secret_env = nil,  -- env var holding the secret
+    username = nil,
+    username_env = nil,
+    password = nil,
+    password_env = nil,       -- env var holding the password (password grant)
+    grant_type = nil,    -- "password" | "client_credentials" (auto-detected)
+    scopes = nil,        -- space-separated string, optional
+    auto_attach = true,  -- after a successful fetch, attach the fresh token
+                         -- to endpoint sends (via auth_profiles.keycloak)
+    refresh_skew_seconds = 60,
+  },
   config_metadata = {
     diagnostics = false,
   },

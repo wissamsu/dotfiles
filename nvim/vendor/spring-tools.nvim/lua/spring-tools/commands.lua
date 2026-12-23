@@ -426,6 +426,78 @@ function M.setup()
     end)
   end, { nargs = "?", desc = "Send a WebSocket message (websocat): SpringWebSocket [ws://host:port/path]" })
 
+  -- Keycloak / OAuth2 ----------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringKeycloakToken", function(opts)
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.keycloak").get_token_interactive({ root = root, force = opts.args == "force" or nil })
+  end, { nargs = "?", desc = "Fetch/cache a Keycloak access token and attach it to requests (arg: force)" })
+  vim.api.nvim_create_user_command("SpringKeycloakStatus", function()
+    utils.notify(require("spring-tools.keycloak").status())
+  end, { desc = "Show Keycloak token status (expiry, refresh token present)" })
+  vim.api.nvim_create_user_command("SpringKeycloakClear", function()
+    require("spring-tools.keycloak").clear()
+    utils.notify("Keycloak token cleared")
+  end, { desc = "Clear cached Keycloak token" })
+
+  -- Security map / schema drift / gateway trace ------------------------------------------
+  vim.api.nvim_create_user_command("SpringSecurityMap", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.security_map").pick(root)
+  end, { desc = "Endpoint -> required role/authority (annotations + SecurityFilterChain)" })
+  vim.api.nvim_create_user_command("SpringSchemaDrift", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.schema_drift").pick(root)
+  end, { desc = "Entity fields missing from SQL migrations (and vice versa tables)" })
+  vim.api.nvim_create_user_command("SpringGatewayTrace", function(opts)
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.gateway_trace").trace(opts.args ~= "" and opts.args or nil, root)
+  end, { nargs = "?", desc = "Trace a request path through Spring Cloud Gateway routes (live actuator)" })
+
+  -- Kafka lag / drift ---------------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringKafkaLag", function(opts)
+    local root = utils.find_project_root(vim.fn.getcwd())
+    local group = opts.args ~= "" and opts.args or nil
+    if group then
+      require("spring-tools.messaging").run_kafka_lag(group, root)
+    else
+      local groups = require("spring-tools.messaging").consumer_groups()
+      if #groups == 0 then
+        require("spring-tools.messaging").scan_root(root)
+        groups = require("spring-tools.messaging").consumer_groups()
+      end
+      if #groups == 0 then
+        utils.notify("No @KafkaListener groupId found — usage: :SpringKafkaLag <group>", vim.log.levels.WARN)
+      elseif #groups == 1 then
+        require("spring-tools.messaging").run_kafka_lag(groups[1], root)
+      else
+        utils.pick(groups, { prompt_title = " Kafka consumer group " }, function(g)
+          if g then require("spring-tools.messaging").run_kafka_lag(g, root) end
+        end)
+      end
+    end
+  end, { nargs = "?", desc = "Consumer-group lag per topic/partition (arg: groupId)" })
+  vim.api.nvim_create_user_command("SpringKafkaDrift", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.messaging").run_kafka_drift(root)
+  end, { desc = "Code topics vs broker topics: missing/extra topics" })
+  vim.api.nvim_create_user_command("SpringKafkaGroups", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.messaging").scan_root(root)
+    local groups = require("spring-tools.messaging").consumer_groups()
+    if #groups == 0 then utils.notify("No @KafkaListener groupId found in code", vim.log.levels.WARN); return end
+    utils.pick(groups, { prompt_title = " Kafka consumer groups in code " }, function(g)
+      if g then require("spring-tools.messaging").run_kafka_lag(g, root) end
+    end)
+  end, { desc = "List @KafkaListener groupIds found in code" })
+
+  -- Background index warm-up ---------------------------------------------------------------
+  vim.api.nvim_create_user_command("SpringWarmIndex", function()
+    local root = utils.find_project_root(vim.fn.getcwd())
+    require("spring-tools.indexer").warm_async(root, { label = "Indexing Java/Kotlin" }, function(files)
+      utils.notify(("Index warmed: %d files parsed and cached"):format(#files))
+    end)
+  end, { desc = "Scan+parse all Java/Kotlin files in the background (loading spinner shown)" })
+
   -- Scaffold v2 --------------------------------------------------------------------------------
   vim.api.nvim_create_user_command("SpringScaffoldFeature", function(opts)
     require("spring-tools.scaffold").scaffold_feature(opts.args ~= "" and opts.args or nil)
