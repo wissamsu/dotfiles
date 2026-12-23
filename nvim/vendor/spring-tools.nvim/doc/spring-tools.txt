@@ -116,7 +116,7 @@ Core:
 4. SIDEBAR KEYMAPS                                            *spring-tools-keymaps*
 
   j/k        Move selection          Enter      Activate / fold
-  h/l, 1-7   Switch tabs             c/O        Collapse/expand folds
+  h/l, 1-9   Switch tabs             c/O        Collapse/expand folds
   </>        Jump folds              C/E        Collapse/expand all
   t          Test endpoint (curl)    L          Live Actuator sync
   f          Toggle favorite         /          Unified search

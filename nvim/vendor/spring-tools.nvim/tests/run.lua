@@ -1142,5 +1142,40 @@ do
   utils.load_cache()
 end
 
+-- Tab numbering + has-info dot indicator
+do
+  local cfg = require("spring-tools.config")
+  local km = cfg.options.sidebar.keymaps
+  local seq = { km.switch_dashboard, km.switch_beans, km.switch_endpoints, km.switch_tests,
+    km.switch_config, km.switch_events, km.switch_actuator, km.switch_data, km.switch_eureka }
+  check("tab keys numbered 1-9 sequentially", table.concat(seq, ",") == "1,2,3,4,5,6,7,8,9",
+    table.concat(seq, ","))
+
+  local sidebar = require("spring-tools.ui.sidebar")
+  local saved = {}
+  for _, n in ipairs(sidebar.tab_order) do saved[n] = sidebar.views[n] end
+  for _, n in ipairs(sidebar.tab_order) do
+    if not sidebar.views[n] then sidebar.views[n] = { items = {} } end
+  end
+
+  local tabs = sidebar.render_tabs()
+  local row = function(idx)
+    local parts = {}
+    for _, seg in ipairs((tabs.lines[idx] or {}).segments or {}) do parts[#parts + 1] = seg[1] end
+    return table.concat(parts)
+  end
+  local numrow, labelrow = row(1), row(2)
+  local nums_in_order = true
+  local pos = 0
+  for i = 1, 9 do
+    local p = numrow:find(tostring(i), pos + 1, true)
+    if not p then nums_in_order = false break end
+    pos = p
+  end
+  check("render_tabs numbers are 1..9 in order", nums_in_order, numrow)
+  check("render_tabs has no dot indicator", labelrow:find("•", 1, true) == nil, labelrow)
+  for _, n in ipairs(sidebar.tab_order) do sidebar.views[n] = saved[n] end
+end
+
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))
 if failures > 0 then vim.cmd("cq 1") end

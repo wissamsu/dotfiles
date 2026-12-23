@@ -91,7 +91,8 @@ function M.render_tabs()
   -- uniform truncated cells when that would exceed the sidebar width.
   local cell_widths, needed = {}, 0
   for i, tab in ipairs(tabs) do
-    cell_widths[i] = math.max(#tab.num, #tab.label) + 1
+    local label_w = vim.fn.strdisplaywidth(tab.label)
+    cell_widths[i] = math.max(vim.fn.strdisplaywidth(tab.num), label_w) + 1
     needed = needed + cell_widths[i]
   end
   if needed > width then
@@ -100,9 +101,13 @@ function M.render_tabs()
   end
 
   local function cell(text, hl, colw)
-    text = text:sub(1, colw - 1) -- reserve the leading space
-    local left = math.max(1, math.floor((colw - #text) / 2))
-    local right = math.max(0, colw - #text - left)
+    local maxw = math.max(colw - 1, 0) -- reserve the leading space
+    if vim.fn.strdisplaywidth(text) > maxw then
+      text = vim.fn.strcharpart(text, 0, maxw)
+    end
+    local dw = vim.fn.strdisplaywidth(text)
+    local left = math.max(1, math.floor((colw - dw) / 2))
+    local right = math.max(0, colw - dw - left)
     return { string.rep(" ", left) .. text .. string.rep(" ", right), hl }
   end
 
