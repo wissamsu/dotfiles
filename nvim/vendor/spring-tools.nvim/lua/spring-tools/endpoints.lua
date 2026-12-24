@@ -2,6 +2,7 @@ local utils = require("spring-tools.utils")
 local config = require("spring-tools.config")
 local jp = require("spring-tools.java_parser")
 local schema = require("spring-tools.schema_parser")
+local indexer = require("spring-tools.indexer")
 
 local M = {}
 
@@ -177,7 +178,7 @@ function M.determine_method(mapping_type, annotation_line)
   return default_method
 end
 
-local function cache_is_valid(cached, project_root)
+local function cache_is_valid(cached, project_root, current_files)
   for _, list in ipairs({ cached.rest or {}, cached.grpc or {}, cached.graphql or {} }) do
     for _, entry in ipairs(list) do
       if utils.file_modified_since(entry.file, entry.mtime) then
@@ -194,7 +195,7 @@ local function cache_is_valid(cached, project_root)
   if project_root then
     local sig = cached.files
     if not sig then return false end
-    local current = utils.find_java_files(project_root)
+    local current = current_files or utils.find_java_files(project_root)
     local n = 0
     for _ in pairs(sig) do n = n + 1 end
     if n ~= #current then return false end
@@ -205,66 +206,53 @@ local function cache_is_valid(cached, project_root)
   return true
 end
 
-function M.scan_endpoints(dir)
-  dir = dir or vim.fn.getcwd()
-  local project_root = utils.find_project_root(dir)
-  if not project_root then
-    return {}
+local function try_cached(cached, project_root, current_files)
+  if not (cached and type(cached) == "table" and cached.rest and cache_is_valid(cached, project_root, current_files)) then
+    return false
   end
-
-  local cache_key = "endpoint_index_v3:" .. project_root
-  local cached = utils.cache.data and utils.cache.data[cache_key]
-  if cached and type(cached) == "table" and cached.rest and cache_is_valid(cached, project_root) then
-    M.endpoints = cached.rest
-    M.feign_clients = cached.feign or {}
-    M.grpc_endpoints = cached.grpc or {}
-    M.graphql_endpoints = cached.graphql or {}
-    local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
-    for _, ep in ipairs(M.graphql_endpoints) do
-      ep.path = graphql_path
-    end
-    return M.endpoints
+  M.endpoints = cached.rest
+  M.feign_clients = cached.feign or {}
+  M.grpc_endpoints = cached.grpc or {}
+  M.graphql_endpoints = cached.graphql or {}
+  local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
+  for _, ep in ipairs(M.graphql_endpoints) do
+    ep.path = graphql_path
   end
+  return true
+end
 
-  M.endpoints = {}
-  M.feign_clients = {}
-  M.grpc_endpoints = {}
-  M.graphql_endpoints = {}
+local function new_state()
+  return { rest = {}, feign = {}, grpc_impls = {}, graphql_code = {}, filesig = {} }
+end
 
-  local grpc_impls = {}
-  local graphql_code = {}
+local function process_file(state, file)
+  local mtime = vim.fn.getftime(file)
+  state.filesig[file] = mtime
+  local parsed = jp.parse_file_cached(file)
+  if not parsed then return end
 
-  local java_files = utils.find_java_files(project_root)
-  local filesig = {}
-  for _, file in ipairs(java_files) do
-    local mtime = vim.fn.getftime(file)
-    filesig[file] = mtime
-    local parsed = jp.parse_file_cached(file)
-    if not parsed then goto continue end
-
-    for _, ep in ipairs(jp.find_endpoints(parsed, file)) do
-      ep.mtime = mtime
-      table.insert(M.endpoints, ep)
-    end
-    for _, ep in ipairs(jp.find_grpc_services(parsed, file)) do
-      ep.mtime = mtime
-      table.insert(grpc_impls, ep)
-    end
-    if jp.find_feign_clients then
-      local okf, clients = pcall(jp.find_feign_clients, parsed, file)
-      if okf and clients then
-        for _, c in ipairs(clients) do c.mtime = mtime; table.insert(M.feign_clients, c) end
-      end
-    end
-    for _, ep in ipairs(jp.find_graphql_operations(parsed, file)) do
-      ep.mtime = mtime
-      table.insert(graphql_code, ep)
-    end
-
-    -- shared parse: cache owns cleanup (indexer)
-    ::continue::
+  for _, ep in ipairs(jp.find_endpoints(parsed, file)) do
+    ep.mtime = mtime
+    table.insert(state.rest, ep)
   end
+  for _, ep in ipairs(jp.find_grpc_services(parsed, file)) do
+    ep.mtime = mtime
+    table.insert(state.grpc_impls, ep)
+  end
+  if jp.find_feign_clients then
+    local okf, clients = pcall(jp.find_feign_clients, parsed, file)
+    if okf and clients then
+      for _, c in ipairs(clients) do c.mtime = mtime; table.insert(state.feign, c) end
+    end
+  end
+  for _, ep in ipairs(jp.find_graphql_operations(parsed, file)) do
+    ep.mtime = mtime
+    table.insert(state.graphql_code, ep)
+  end
+  -- shared parse: cache owns cleanup (indexer)
+end
 
+local function finish(state, project_root)
   local proto_endpoints = {}
   local graphql_schema = {}
   local schema_watch = {}
@@ -284,14 +272,22 @@ function M.scan_endpoints(dir)
     end
   end
 
-  M.grpc_endpoints = merge_grpc(proto_endpoints, grpc_impls)
-  M.graphql_endpoints = merge_graphql(graphql_schema, graphql_code)
+  -- Publish this scan's (per-scan state) results to the module globals
+  -- for legacy/single-project readers. Chunked async scans for other
+  -- roots may run interleaved, but they accumulate into their own state
+  -- lists and their callbacks receive their own snapshot, so they can
+  -- no longer reset/corrupt this scan's REST list mid-flight.
+  M.endpoints = state.rest
+  M.feign_clients = state.feign
+  M.grpc_endpoints = merge_grpc(proto_endpoints, state.grpc_impls)
+  M.graphql_endpoints = merge_graphql(graphql_schema, state.graphql_code)
 
   local graphql_path = (config.options.endpoints and config.options.endpoints.graphql_path) or "/graphql"
   for _, ep in ipairs(M.graphql_endpoints) do
     ep.path = graphql_path
   end
 
+  local cache_key = "endpoint_index_v3:" .. project_root
   if not utils.cache.data then utils.cache.data = {} end
   utils.cache.data[cache_key] = {
     feign = M.feign_clients,
@@ -299,12 +295,78 @@ function M.scan_endpoints(dir)
     grpc = M.grpc_endpoints,
     graphql = M.graphql_endpoints,
     schema_files = schema_watch,
-    files = filesig,
+    files = state.filesig,
   }
   utils.mark_dirty()
   utils.save_cache()
 
   return M.endpoints
+end
+
+function M.scan_endpoints(dir)
+  dir = dir or vim.fn.getcwd()
+  local project_root = utils.find_project_root(dir)
+  if not project_root then
+    return {}
+  end
+
+  local cache_key = "endpoint_index_v3:" .. project_root
+  local cached = utils.cache.data and utils.cache.data[cache_key]
+  if try_cached(cached, project_root) then return M.endpoints end
+
+  local state = new_state()
+  for _, file in ipairs(utils.find_java_files(project_root)) do
+    process_file(state, file)
+  end
+  return finish(state, project_root)
+end
+
+-- Non-blocking variant: background file discovery + time-sliced chunked
+-- processing (see spring-tools.indexer.each_chunked). cb(result) fires
+-- on the main loop when done, where result = { rest, grpc, graphql,
+-- feign } snapshot for THIS root (safe even if another root's scan
+-- finishes afterwards). Concurrent calls for the same root share one
+-- run; different roots run independently (pending is keyed by root).
+M._async_pending = {}
+
+function M._has_pending()
+  return next(M._async_pending) ~= nil
+end
+
+function M.scan_endpoints_async(dir, cb)
+  cb = cb or function() end
+  local project_root = utils.find_project_root(dir or vim.fn.getcwd())
+  if not project_root then cb({ rest = {}, grpc = {}, graphql = {} }); return end
+  local pending = M._async_pending[project_root]
+  if pending then
+    pending.cbs[#pending.cbs + 1] = cb
+    return
+  end
+  pending = { root = project_root, cbs = { cb } }
+  M._async_pending[project_root] = pending
+  local function drain(result)
+    if M._async_pending[project_root] == pending then
+      M._async_pending[project_root] = nil
+    end
+    for _, fn in ipairs(pending.cbs) do fn(result) end
+  end
+  utils.find_files_async(project_root, { "*.java", "*.kt" }, function(files)
+    local cache_key = "endpoint_index_v3:" .. project_root
+    local cached = utils.cache.data and utils.cache.data[cache_key]
+    if try_cached(cached, project_root, files) then
+      drain({ rest = M.endpoints, grpc = M.grpc_endpoints,
+        graphql = M.graphql_endpoints, feign = M.feign_clients })
+      return
+    end
+    local state = new_state()
+    indexer.each_chunked(files, function(f) process_file(state, f) end,
+      { label = "Indexing endpoints" },
+      function()
+        finish(state, project_root)
+        drain({ rest = state.rest, grpc = M.grpc_endpoints,
+          graphql = M.graphql_endpoints, feign = state.feign })
+      end)
+  end)
 end
 
 function M.explore()

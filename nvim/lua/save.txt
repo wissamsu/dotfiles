@@ -1,0 +1,3 @@
+[✓] Fix Beans/Endpoints/Tests/Config/Persistence first-open freeze (chunked async indexing)
+[•] Make Dashboard docker/port status checks non-blocking (keep 1s poll)
+[ ] Test in headless Neovim and run plugin tests

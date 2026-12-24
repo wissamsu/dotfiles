@@ -311,32 +311,32 @@ local function build_single_items()
   end
 end
 
-local function build_multi_items(projs)
-  M._project_data = {}
-  M.items = {}
-
-  -- Pre-scan all projects
-  for _, proj in ipairs(projs) do
-    if not M._project_data[proj.root] then
-      if proj.is_virtual then
-        M._project_data[proj.root] = { name = proj.name, rest = {}, grpc = {}, graphql = {} }
-      else
-        endpoints_mod.scan_endpoints(proj.root)
-        local rest = vim.deepcopy(endpoints_mod.endpoints)
-        table.sort(rest, function(a, b)
-          local oa, ob = method_order[a.method] or 99, method_order[b.method] or 99
-          if oa ~= ob then return oa < ob end
-          return a.path < b.path
-        end)
-        M._project_data[proj.root] = {
-          name = proj.name,
-          rest = rest,
-          grpc = vim.deepcopy(endpoints_mod.grpc_endpoints or {}),
-          graphql = vim.deepcopy(endpoints_mod.graphql_endpoints or {}),
-        }
-      end
-    end
+-- result is the per-root snapshot delivered by scan_endpoints_async;
+-- prefer it over the module globals, which another root's scan may
+-- have overwritten by the time this runs (that produced empty/wrong
+-- per-project sections that flickered in as scans completed).
+local function scan_project_data(proj, result)
+  if proj.is_virtual then
+    return { name = proj.name, rest = {}, grpc = {}, graphql = {} }
   end
+  local src_rest = (result and result.rest) or endpoints_mod.endpoints
+  local rest = vim.deepcopy(src_rest)
+  table.sort(rest, function(a, b)
+    local oa, ob = method_order[a.method] or 99, method_order[b.method] or 99
+    if oa ~= ob then return oa < ob end
+    return a.path < b.path
+  end)
+  return {
+    name = proj.name,
+    rest = rest,
+    grpc = vim.deepcopy((result and result.grpc) or endpoints_mod.grpc_endpoints or {}),
+    graphql = vim.deepcopy((result and result.graphql) or endpoints_mod.graphql_endpoints or {}),
+  }
+end
+
+local function build_multi_items(projs)
+  M.items = {}
+  -- _project_data is prefilled asynchronously by load_items (multi).
 
   local function render_proj_tree(proj_list, indent)
     indent = indent or 0
@@ -442,6 +442,10 @@ function M:load_items()
       or #(endpoints_mod.grpc_endpoints or {}) > 0
       or #(endpoints_mod.graphql_endpoints or {}) > 0
     if not has_any then
+      if endpoints_mod._has_pending and endpoints_mod._has_pending() then
+        M.items = { { type = "loading", label = "Indexing endpoints..." } }
+        return
+      end
       if M._indexed then
         endpoints_mod.endpoints = {}
         M.items = { { type = "loading", label = "No project detected" } }
@@ -449,15 +453,43 @@ function M:load_items()
       end
       M._indexed = true
       M.items = { { type = "loading", label = "Indexing endpoints..." } }
-      vim.defer_fn(function()
-        endpoints_mod.scan_endpoints(scan_dir())
-        sidebar.refresh()
-      end, 1)
+      endpoints_mod.scan_endpoints_async(scan_dir(), function() sidebar.refresh() end)
       return
     end
     M._indexed = nil
     build_single_items()
   else
+    M._project_data = M._project_data or {}
+    local missing = false
+    for _, proj in ipairs(projs) do if not M._project_data[proj.root] then missing = true; break end end
+    if missing then
+      if not M._scanning_multi then
+        M._scanning_multi = true
+        local i = 1
+        local function step()
+          if i > #projs then
+            M._scanning_multi = false
+            sidebar.refresh()
+            return
+          end
+          local proj = projs[i]; i = i + 1
+          if M._project_data[proj.root] then
+            step() -- keep already-scanned data; never overwrite with globals
+          elseif proj.is_virtual then
+            M._project_data[proj.root] = scan_project_data(proj)
+            step()
+          else
+            endpoints_mod.scan_endpoints_async(proj.root, function(result)
+              M._project_data[proj.root] = scan_project_data(proj, result)
+              step()
+            end)
+          end
+        end
+        step()
+      end
+      M.items = { { type = "loading", label = "Indexing endpoints..." } }
+      return
+    end
     build_multi_items(projs)
   end
 end
@@ -523,6 +555,10 @@ end
 function M:on_activate(idx)
   local item = M.items[idx]
   if not item then return end
+  if item.type == "loading" then
+    utils.notify("Indexing endpoints...", vim.log.levels.INFO)
+    return
+  end
   if item.type == "project_header" then
     sections:toggle(item.section_key)
     sidebar.refresh()

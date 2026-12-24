@@ -129,9 +129,14 @@ local function field_doc(lines, line)
     local stripped = l:gsub("^%s+", ""):gsub("%s+$", "")
     if stripped == "" then break end
     if stripped:match("^//") then
-      table.insert(text, 1, stripped:gsub("^//+%s*", ""))
-    elseif stripped:match("^%*") then
-      table.insert(text, 1, stripped:gsub("^%*+%s*", ""))
+      -- Parenthesize: gsub returns (string, count); unparenthesized as the
+      -- last argument it expands, giving table.insert 4 args (E5108).
+      table.insert(text, 1, (stripped:gsub("^//+%s*", "")))
+    elseif stripped:match("^%*") or stripped:match("^/%*") then
+      -- Strip /*, */, and leading * markers ("*/" alone -> "", not "/").
+      local clean = stripped:gsub("^/%*+", ""):gsub("%s*%*/$",
+        ""):gsub("^%*+%s*", ""):gsub("^%s+", ""):gsub("%s+$", "")
+      if clean ~= "" then table.insert(text, 1, clean) end
     else
       break
     end

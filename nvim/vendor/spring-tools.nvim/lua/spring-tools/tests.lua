@@ -3,6 +3,7 @@ local ui = require("spring-tools.ui")
 local utils = require("spring-tools.utils")
 local config = require("spring-tools.config")
 local jp = require("spring-tools.java_parser")
+local indexer = require("spring-tools.indexer")
 
 local M = {}
 
@@ -212,15 +213,7 @@ function M.invalidate_test_cache(project_root)
   end
 end
 
-function M.find_test_methods(dir)
-  dir = dir or vim.fn.getcwd()
-  local project_root = utils.find_project_root(dir)
-  if not project_root then return {} end
-
-  if M._test_cache[project_root] then
-    return M._test_cache[project_root]
-  end
-
+local function disk_cache_lookup(project_root)
   local cache_key = "test_index:" .. project_root
   if utils.cache.data and utils.cache.data[cache_key] then
     local cached = utils.cache.data[cache_key]
@@ -238,50 +231,105 @@ function M.find_test_methods(dir)
       end
     end
   end
+  return nil
+end
 
-  local tests = {}
-  local mtimes = {}
-  local java_files = utils.find_java_files(project_root)
+local function new_state()
+  return { tests = {}, mtimes = {} }
+end
 
-  for _, file in ipairs(java_files) do
-    local mtime = vim.fn.getftime(file)
-    local parsed = jp.parse_file_cached(file)
-    if not parsed then goto continue end
+local function process_file(state, file)
+  local mtime = vim.fn.getftime(file)
+  local parsed = jp.parse_file_cached(file)
+  if not parsed then return end
 
-    local test_methods = jp.find_test_methods_in_file(parsed)
-    if #test_methods == 0 then
-      -- shared parse: cache owns cleanup (indexer)
-      goto continue
-    end
-
-    local class_name = jp.find_class_name(parsed)
-    local package_name = jp.find_package_name(parsed)
-    local full_class = package_name and (package_name .. "." .. class_name) or class_name
-
-    local methods = {}
-    for _, tm in ipairs(test_methods) do
-      table.insert(methods, { name = tm.name, line = tm.line })
-    end
-
-    table.insert(tests, {
-      class = class_name,
-      full_class = full_class,
-      file = file,
-      package = package_name,
-      methods = methods,
-    })
-    mtimes[file] = mtime
-
+  local test_methods = jp.find_test_methods_in_file(parsed)
+  if #test_methods == 0 then
     -- shared parse: cache owns cleanup (indexer)
-    ::continue::
+    return
   end
 
-  M._test_cache[project_root] = tests
+  local class_name = jp.find_class_name(parsed)
+  local package_name = jp.find_package_name(parsed)
+  local full_class = package_name and (package_name .. "." .. class_name) or class_name
+
+  local methods = {}
+  for _, tm in ipairs(test_methods) do
+    table.insert(methods, { name = tm.name, line = tm.line })
+  end
+
+  table.insert(state.tests, {
+    class = class_name,
+    full_class = full_class,
+    file = file,
+    package = package_name,
+    methods = methods,
+  })
+  state.mtimes[file] = mtime
+  -- shared parse: cache owns cleanup (indexer)
+end
+
+local function finish(state, project_root)
+  M._test_cache[project_root] = state.tests
   if not utils.cache.data then utils.cache.data = {} end
-  utils.cache.data[cache_key] = { tests = tests, mtimes = mtimes }
+  utils.cache.data["test_index:" .. project_root] = { tests = state.tests, mtimes = state.mtimes }
   utils.mark_dirty()
   utils.save_cache()
-  return tests
+  return state.tests
+end
+
+function M.find_test_methods(dir)
+  dir = dir or vim.fn.getcwd()
+  local project_root = utils.find_project_root(dir)
+  if not project_root then return {} end
+
+  if M._test_cache[project_root] then
+    return M._test_cache[project_root]
+  end
+
+  local cached = disk_cache_lookup(project_root)
+  if cached then return cached end
+
+  local state = new_state()
+  for _, file in ipairs(utils.find_java_files(project_root)) do
+    process_file(state, file)
+  end
+  return finish(state, project_root)
+end
+
+-- Non-blocking variant: background file discovery + time-sliced chunked
+-- processing (see spring-tools.indexer.each_chunked). cb(tests) fires on
+-- the main loop when done. Concurrent calls for the same root share a
+-- run; different roots run independently (pending keyed by root — the
+-- old single slot lost track of other roots' scans, causing duplicate
+-- rescans and flickering "Indexing..." states).
+M._async_pending = {}
+function M.find_test_methods_async(dir, cb)
+  cb = cb or function() end
+  local project_root = utils.find_project_root(dir or vim.fn.getcwd())
+  if not project_root then cb({}); return end
+  if M._test_cache[project_root] then cb(M._test_cache[project_root]); return end
+  local pending = M._async_pending[project_root]
+  if pending then
+    pending.cbs[#pending.cbs + 1] = cb
+    return
+  end
+  pending = { root = project_root, cbs = { cb } }
+  M._async_pending[project_root] = pending
+  local function drain(result)
+    if M._async_pending[project_root] == pending then
+      M._async_pending[project_root] = nil
+    end
+    for _, fn in ipairs(pending.cbs) do fn(result) end
+  end
+  utils.find_files_async(project_root, { "*.java", "*.kt" }, function(files)
+    local cached = disk_cache_lookup(project_root)
+    if cached then drain(cached); return end
+    local state = new_state()
+    indexer.each_chunked(files, function(f) process_file(state, f) end,
+      { label = "Indexing tests" },
+      function() drain(finish(state, project_root)) end)
+  end)
 end
 
 function M.run_test_class(test_class)

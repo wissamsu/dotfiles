@@ -48,8 +48,24 @@ local function parse_yaml(lines)
   return props
 end
 
+-- Short-TTL cache: read_config glob+reads every application*.properties/
+-- yml under 4 dirs, and the dashboard poll reaches it every 1s (via
+-- get_port -> get_http_port, twice when server.port is unset). 5s is
+-- ample for port/display purposes; a BufWritePost on a config file
+-- (below) invalidates immediately, and M.invalidate_config_cache()
+-- exists for explicit callers/tests. Callers must not mutate the
+-- returned table.
+M._config_cache = {}
+local CONFIG_CACHE_TTL = 5
+
+function M.invalidate_config_cache(root)
+  if root then M._config_cache[root] = nil else M._config_cache = {} end
+end
+
 function M.read_config(root)
   if not root then return {} end
+  local hit = M._config_cache[root]
+  if hit and (os.time() - hit.time) < CONFIG_CACHE_TTL then return hit.result end
   local dirs = {
     root .. "/src/main/resources",
     root .. "/src/main/resources/config",
@@ -108,8 +124,22 @@ function M.read_config(root)
   table.sort(others)
   merge(ordered_profiles)
   merge(others)
+  M._config_cache[root] = { result = result, time = os.time() }
   return result
 end
+
+-- Saving a config file in-editor invalidates its project's cache (the
+-- root is the project dir two levels above src/main/resources, or the
+-- file's own dir fallback); simply clearing all roots is cheap and safe.
+pcall(function()
+  local grp = vim.api.nvim_create_augroup("SpringToolsPortsCache", { clear = true })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = grp,
+    pattern = { "application*.properties", "application*.yml", "application*.yaml",
+      "bootstrap*.properties", "bootstrap*.yml", "bootstrap*.yaml" },
+    callback = function() M.invalidate_config_cache() end,
+  })
+end)
 
 function M.read_property(root, key)
   local props = M.read_config(root)

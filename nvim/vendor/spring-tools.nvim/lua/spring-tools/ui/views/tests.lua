@@ -38,12 +38,20 @@ function M:load_items()
   local multi = project.is_multi_project()
 
   if not multi then
-    if #M.items == 0 and not M._test_classes then
+    if not M._test_classes then
+      -- Keep showing the loading row until the scan actually lands.
+      -- (Previously re-entering the tab mid-scan fell through to the
+      -- build branch and rendered a lone "Run all tests" row, making
+      -- the class list appear/disappear and losing the selection.)
       M.items = { { type = "loading", label = "Indexing tests..." } }
-      vim.defer_fn(function()
-        M._test_classes = tests_mod.find_test_methods(scan_dir())
-        sidebar.refresh()
-      end, 1)
+      if not M._scanning then
+        M._scanning = true
+        tests_mod.find_test_methods_async(scan_dir(), function(classes)
+          M._scanning = false
+          M._test_classes = classes
+          sidebar.refresh()
+        end)
+      end
       return
     end
     M.items = {}
@@ -63,32 +71,44 @@ function M:load_items()
     end
   else
     local projs = project.get_workspace_projects()
-    M._project_classes = {}
-    M.items = {}
-
-    -- Pre-scan all projects
-    for _, proj in ipairs(projs) do
-      if not M._project_classes[proj.root] then
-        if proj.is_virtual then
-          M._project_classes[proj.root] = { name = proj.name, classes = {} }
-        else
-          local classes = tests_mod.find_test_methods(proj.root)
-          M._project_classes[proj.root] = { name = proj.name, classes = classes }
+    M._project_classes = M._project_classes or {}
+    local missing = false
+    for _, proj in ipairs(projs) do if not M._project_classes[proj.root] then missing = true; break end end
+    if missing then
+      if not M._scanning_multi then
+        M._scanning_multi = true
+        local i = 1
+        local function step()
+          if i > #projs then
+            M._scanning_multi = false
+            sidebar.refresh()
+            return
+          end
+          local proj = projs[i]; i = i + 1
+          if M._project_classes[proj.root] then step(); return end
+          if proj.is_virtual then
+            M._project_classes[proj.root] = { name = proj.name, classes = {} }
+            step()
+          else
+            tests_mod.find_test_methods_async(proj.root, function(classes)
+              M._project_classes[proj.root] = { name = proj.name, classes = classes }
+              step()
+            end)
+          end
         end
+        step()
       end
+      M.items = { { type = "loading", label = "Indexing tests..." } }
+      return
     end
+    M.items = {}
 
     local function render_proj_tree(proj_list, indent)
       indent = indent or 0
       for _, proj in ipairs(proj_list) do
         local data = M._project_classes[proj.root]
         if not data then
-          if proj.is_virtual then
-            data = { name = proj.name, classes = {} }
-          else
-            local classes = tests_mod.find_test_methods(proj.root)
-            data = { name = proj.name, classes = classes }
-          end
+          data = { name = proj.name, classes = {} }
           M._project_classes[proj.root] = data
         end
         local psk = "proj:" .. proj.root
@@ -220,7 +240,13 @@ end
 function M:on_activate(idx)
   local item = M.items[idx]
   if not item then return end
-  if item.type == "project_header" then
+  if item.type == "loading" then
+    utils.notify("Indexing tests...", vim.log.levels.INFO)
+    return
+  end
+  -- Pure-UI toggles first: expanding must never depend on project/
+  -- backend resolution (which could silently swallow the activation).
+  if item.type == "project_header" or item.type == "class" then
     sections:toggle(item.section_key)
     sidebar.refresh()
     return
@@ -230,13 +256,7 @@ function M:on_activate(idx)
   local proj = project.find_project_for_file(proj_root) or project.get_active_project()
   if not proj then utils.notify("No project found", vim.log.levels.WARN) return end
   local be = project.get_backend_for_project(proj)
-  if not be then return end
-
-  if item.type == "class" then
-    sections:toggle(item.section_key)
-    sidebar.refresh()
-    return
-  end
+  if not be then utils.notify("No backend for project " .. tostring(proj.name), vim.log.levels.WARN) return end
 
   local cmd
   if item.type == "rerun_failed" then
@@ -249,7 +269,11 @@ function M:on_activate(idx)
   elseif item.type == "method" then
     cmd = be:get_test_command(proj, item.test.full_class, item.method.name)
   end
-  if cmd then M:run_test(cmd, proj.root) end
+  if cmd then
+    M:run_test(cmd, proj.root)
+  else
+    utils.notify("No test command for " .. tostring(item.label or item.type), vim.log.levels.WARN)
+  end
 end
 
 function M:fold_all(open)

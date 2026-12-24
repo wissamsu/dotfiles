@@ -93,15 +93,32 @@ local function build_bean_items_from(grouped, section_prefix, base_indent, persi
   return items
 end
 
-local function scan_project(proj, is_virtual, force)
-  if is_virtual then return {}, nil end
-  beans_mod.build_index(proj.root)
-  local grouped = beans_mod.group_by_type()
-  persistence_mod.build_index(proj.root, force)
-  local pdata = { entities = persistence_mod.entities, repositories = persistence_mod.repositories }
-  for _, e in ipairs(pdata.entities) do e.project_root = proj.root end
-  for _, r in ipairs(pdata.repositories) do r.project_root = proj.root end
-  return grouped, pdata
+local function scan_project_async(proj, is_virtual, force, cb)
+  if is_virtual then cb({}, nil, 0); return end
+  beans_mod.build_index_async(proj.root, function()
+    local grouped = beans_mod.group_by_type()
+    local bean_count = #beans_mod.beans
+    persistence_mod.build_index_async(proj.root, force, function()
+      local pdata = { entities = persistence_mod.entities, repositories = persistence_mod.repositories }
+      for _, e in ipairs(pdata.entities) do e.project_root = proj.root end
+      for _, r in ipairs(pdata.repositories) do r.project_root = proj.root end
+      cb(grouped, pdata, bean_count)
+    end)
+  end)
+end
+
+local function scan_all_async(projs, force, done)
+  local i = 1
+  local function step()
+    if i > #projs then done(); return end
+    local proj = projs[i]; i = i + 1
+    if M._project_data[proj.root] then step(); return end
+    scan_project_async(proj, proj.is_virtual, force, function(grouped, pdata, bean_count)
+      M._project_data[proj.root] = { name = proj.name, grouped = grouped, persistence = pdata, persistence_count = persistence_count(grouped, pdata), bean_count = bean_count or 0 }
+      step()
+    end)
+  end
+  step()
 end
 
 function M.header()
@@ -127,19 +144,33 @@ function M:load_items(force)
 
   if not multi then
     if not beans_mod.index_built and #beans_mod.beans == 0 then
+      if beans_mod._async_pending then
+        M.items = { { type = "loading", label = "Indexing beans..." } }
+        return
+      end
       if M._indexed then
         M.items = { { type = "loading", label = "No project detected" } }
         return
       end
       M._indexed = true
       M.items = { { type = "loading", label = "Indexing beans..." } }
-      vim.defer_fn(function()
-        beans_mod.build_index(scan_dir())
-        sidebar.refresh()
-      end, 1)
+      beans_mod.build_index_async(scan_dir(), function() sidebar.refresh() end)
       return
     end
     M._indexed = nil
+    -- Entities/repositories scan runs in the background too (its sync
+    -- cache check afterwards is a cheap mtime validation only).
+    if force or M._scanning_persistence or not persistence_mod.cache_valid(scan_dir()) then
+      if not M._scanning_persistence then
+        M._scanning_persistence = true
+        persistence_mod.build_index_async(scan_dir(), force, function()
+          M._scanning_persistence = false
+          sidebar.refresh()
+        end)
+      end
+      M.items = { { type = "loading", label = "Indexing entities..." } }
+      return
+    end
     local grouped = beans_mod.group_by_type()
     persistence_mod.build_index(scan_dir(), force)
     local pdata = { entities = persistence_mod.entities, repositories = persistence_mod.repositories }
@@ -153,7 +184,21 @@ function M:load_items(force)
     end
   else
     local projs = project.get_workspace_projects()
-    M._project_data = {}
+    M._project_data = M._project_data or {}
+    local missing = false
+    for _, proj in ipairs(projs) do if not M._project_data[proj.root] then missing = true; break end end
+    if missing or force then
+      if not M._scanning_multi then
+        M._scanning_multi = true
+        if force then M._project_data = {} end
+        scan_all_async(projs, force, function()
+          M._scanning_multi = false
+          sidebar.refresh()
+        end)
+      end
+      M.items = { { type = "loading", label = "Indexing beans..." } }
+      return
+    end
     M.items = {}
 
     local function render_proj_tree(proj_list, indent)
@@ -161,9 +206,8 @@ function M:load_items(force)
       for _, proj in ipairs(proj_list) do
         local data = M._project_data[proj.root]
         if not data then
-          local grouped, pdata = scan_project(proj, proj.is_virtual, force)
-          M._project_data[proj.root] = { name = proj.name, grouped = grouped, persistence = pdata, persistence_count = persistence_count(grouped, pdata), bean_count = proj.is_virtual and 0 or #beans_mod.beans }
-          data = M._project_data[proj.root]
+          data = { name = proj.name, grouped = {}, persistence = nil, persistence_count = 0, bean_count = 0 }
+          M._project_data[proj.root] = data
         end
         local sk = "proj:" .. proj.root
         if sections.collapsed[sk] == nil then sections.collapsed[sk] = false end
@@ -178,14 +222,6 @@ function M:load_items(force)
             render_proj_tree(proj.children, indent + 1)
           end
         end
-      end
-    end
-
-    -- Pre-scan all projects
-    for _, proj in ipairs(projs) do
-      if not M._project_data[proj.root] then
-        local grouped, pdata = scan_project(proj, proj.is_virtual, force)
-        M._project_data[proj.root] = { name = proj.name, grouped = grouped, persistence = pdata, persistence_count = persistence_count(grouped, pdata), bean_count = proj.is_virtual and 0 or #beans_mod.beans }
       end
     end
 

@@ -254,16 +254,62 @@ function M.schedule_refresh(delay)
   end, delay or 200)
 end
 
+-- Stable identity for one row across rebuilds (load_items creates fresh
+-- item tables every refresh), used to keep the cursor/selection on the
+-- same row when async scans finish or sections expand/collapse.
+function M.item_identity(item)
+  if not item then return nil end
+  local ep = item.endpoint
+  return table.concat({
+    tostring(item.type),
+    tostring(item.section_key or item.key or ""),
+    tostring(item.project_root or (item.project and item.project.root) or ""),
+    tostring(item.label or ""),
+    ep and (tostring(ep.method or "") .. " " .. tostring(ep.path or "")) or tostring(item.path or ""),
+    item.test and tostring(item.test.class) or "",
+    item.method and tostring(item.method.name) or "",
+  }, "\30")
+end
+M._item_identity = M.item_identity
+
 function M.refresh(force)
   if not win_is_valid() then return end
   local view = M.get_view()
+  local prev_item = M.items[M.selected]
+  local prev_id = M.item_identity(prev_item)
+  if prev_item and prev_item.type ~= "loading" then M._last_identity = prev_id end
+  -- While a loading placeholder is shown, prev_item may be nil (the
+  -- numeric index points past the single row): fall back to the last
+  -- real row's identity so selection survives the loading state.
+  if not prev_id then prev_id = M._last_identity end
+  local prev_index = M.selected
   if view and view.load_items then view:load_items(force) end
   M.items = (view and view.items) or {}
-  for i, item in ipairs(M.items) do
-    if item.is_active then M.selected = i; break end
+  local loading_only = #M.items == 1 and M.items[1].type == "loading"
+  if not loading_only then
+    -- Restore selection to the same row (by identity) when it still
+    -- exists; otherwise keep the numeric index, clamped. Previously a
+    -- transient 1-item loading state clamped selected to 1 and the
+    -- cursor jumped to the top once real items arrived.
+    local restored = nil
+    if prev_id then
+      for i, item in ipairs(M.items) do
+        if M.item_identity(item) == prev_id then restored = i; break end
+      end
+    end
+    if restored then
+      M.selected = restored
+    elseif not prev_id then
+      -- First load (no previous row): jump to the active item if any.
+      for i, item in ipairs(M.items) do
+        if item.is_active then M.selected = i; break end
+      end
+    end
+    -- Otherwise keep the previous numeric index (clamped below) so the
+    -- cursor stays in place when the selected row disappears.
+    if M.selected > #M.items then M.selected = #M.items end
+    if M.selected < 1 then M.selected = #M.items > 0 and 1 or 0 end
   end
-  if M.selected > #M.items then M.selected = #M.items end
-  if M.selected < 1 then M.selected = #M.items > 0 and 1 or 0 end
   M.render()
   M.setup_keymaps()
 end
@@ -567,7 +613,21 @@ function M.tab_prev()
   M.switch_view(M.tab_order[prev])
 end
 
+-- Sync M.selected from the window's real cursor row. The CursorMoved
+-- autocmd normally keeps them in step, but a move whose notification
+-- was missed (mouse/native motion racing a re-render, programmatic
+-- cursor moves) would otherwise make Enter activate the wrong row —
+-- e.g. expanding a test class toggled whatever row selection was
+-- stuck on, and the following render snapped the cursor back there.
+function M._sync_selected_from_cursor()
+  if not win_is_valid() or vim.api.nvim_win_get_buf(M.win) ~= M.buf then return end
+  local row = vim.api.nvim_win_get_cursor(M.win)[1]
+  local idx = M.item_at_row(row)
+  if idx then M.selected = idx end
+end
+
 function M.activate()
+  M._sync_selected_from_cursor()
   local view = M.get_view()
   if view and view.on_activate then view:on_activate(M.selected) end
 end

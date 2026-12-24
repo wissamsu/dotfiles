@@ -1,104 +1,96 @@
 local utils = require("spring-tools.utils")
 local config = require("spring-tools.config")
 local jp = require("spring-tools.java_parser")
+local indexer = require("spring-tools.indexer")
 
 local M = {}
 
 M.beans = {}
 M.index_built = false
 
-function M.build_index(dir)
-  dir = dir or vim.fn.getcwd()
-  local project_root = utils.find_project_root(dir)
-  if not project_root then
-    return {}
-  end
-
-  M.beans = {}
+local function cache_lookup(project_root, current_files)
   local cache_key = "bean_index_v2:" .. project_root
-
-  if utils.cache.data and utils.cache.data[cache_key] then
-    local cached = utils.cache.data[cache_key]
-    local valid = true
-    for _, entry in ipairs(cached) do
-      if utils.file_modified_since(entry.file, entry.mtime) then
-        valid = false
-        break
-      end
+  if not (utils.cache.data and utils.cache.data[cache_key]) then return false end
+  local cached = utils.cache.data[cache_key]
+  local valid = true
+  for _, entry in ipairs(cached) do
+    if utils.file_modified_since(entry.file, entry.mtime) then
+      valid = false
+      break
     end
-    -- notice new/deleted files too: stored signature is file->mtime for
-    -- every scanned file (separate key keeps the array cache JSON-safe)
-    if valid then
-      local sig = utils.cache.data[cache_key .. ":files"]
-      if not sig then
-        valid = false
-      else
-        local current = utils.find_java_files(project_root)
-        local n = 0
-        for _ in pairs(sig) do n = n + 1 end
-        if n ~= #current then valid = false end
-        if valid then
-          for _, f in ipairs(current) do
-            if sig[f] == nil or utils.file_modified_since(f, sig[f]) then valid = false; break end
-          end
+  end
+  -- notice new/deleted files too: stored signature is file->mtime for
+  -- every scanned file (separate key keeps the array cache JSON-safe)
+  if valid then
+    local sig = utils.cache.data[cache_key .. ":files"]
+    if not sig then
+      valid = false
+    else
+      local current = current_files or utils.find_java_files(project_root)
+      local n = 0
+      for _ in pairs(sig) do n = n + 1 end
+      if n ~= #current then valid = false end
+      if valid then
+        for _, f in ipairs(current) do
+          if sig[f] == nil or utils.file_modified_since(f, sig[f]) then valid = false; break end
         end
       end
     end
-    if valid then
-      M.beans = cached
-      M.index_built = true
-      return M.beans
+  end
+  if valid then
+    M.beans = cached
+    M.index_built = true
+    return true
+  end
+  return false
+end
+
+local function new_state()
+  return { deps_by_class = {}, annotations_by_class = {}, filesig = {} }
+end
+
+local function process_file(state, file)
+  local mtime = vim.fn.getftime(file)
+  state.filesig[file] = mtime
+  local parsed = jp.parse_file_cached(file)
+  if not parsed then return end
+
+  for _, t in ipairs(jp.collect_types(parsed)) do
+    if t.name then
+      local raw_deps = jp.collect_dependencies(parsed, t)
+      if raw_deps and #raw_deps > 0 then state.deps_by_class[t.name] = raw_deps end
+      local names = {}
+      for _, ann in ipairs(t.annotations or {}) do names[#names + 1] = ann.name end
+      state.annotations_by_class[t.name] = names
     end
   end
 
-  local java_files = utils.find_java_files(project_root)
-  local deps_by_class = {}
-  local annotations_by_class = {}
-  local filesig = {}
-  for _, file in ipairs(java_files) do
-    local mtime = vim.fn.getftime(file)
-    filesig[file] = mtime
-    local parsed = jp.parse_file_cached(file)
-    if not parsed then goto continue end
-
-    for _, t in ipairs(jp.collect_types(parsed)) do
-      if t.name then
-        local raw_deps = jp.collect_dependencies(parsed, t)
-        if raw_deps and #raw_deps > 0 then deps_by_class[t.name] = raw_deps end
-        local names = {}
-        for _, ann in ipairs(t.annotations or {}) do names[#names + 1] = ann.name end
-        annotations_by_class[t.name] = names
-      end
-    end
-
-    local beans = jp.find_beans(parsed, file)
-    for _, bean in ipairs(beans) do
-      table.insert(M.beans, {
-        name = bean.name,
-        type = bean.type,
-        file = file,
-        line = bean.line,
-        mtime = mtime,
-        annotation_names = annotations_by_class[bean.name],
-      })
-    end
-
-    local bean_methods = jp.find_bean_methods(parsed, file)
-    for _, bm in ipairs(bean_methods) do
-      table.insert(M.beans, {
-        name = bm.name,
-        type = "beans",
-        parent = bm.parent,
-        file = file,
-        line = bm.line,
-        mtime = mtime,
-      })
-    end
-
-    -- shared parse: cache owns cleanup (indexer)
-    ::continue::
+  for _, bean in ipairs(jp.find_beans(parsed, file)) do
+    table.insert(M.beans, {
+      name = bean.name,
+      type = bean.type,
+      file = file,
+      line = bean.line,
+      mtime = mtime,
+      annotation_names = state.annotations_by_class[bean.name],
+    })
   end
 
+  for _, bm in ipairs(jp.find_bean_methods(parsed, file)) do
+    table.insert(M.beans, {
+      name = bm.name,
+      type = "beans",
+      parent = bm.parent,
+      file = file,
+      line = bm.line,
+      mtime = mtime,
+    })
+  end
+  -- shared parse: cache owns cleanup (indexer)
+end
+
+local function finish(state, project_root)
+  local deps_by_class = state.deps_by_class
   local bean_names = {}
   for _, bean in ipairs(M.beans) do
     if bean.type ~= "beans" then bean_names[bean.name] = true end
@@ -120,14 +112,60 @@ function M.build_index(dir)
     end
   end
 
+  local cache_key = "bean_index_v2:" .. project_root
   if not utils.cache.data then utils.cache.data = {} end
   utils.cache.data[cache_key] = M.beans
-  utils.cache.data[cache_key .. ":files"] = filesig
+  utils.cache.data[cache_key .. ":files"] = state.filesig
   utils.mark_dirty()
   utils.save_cache()
 
   M.index_built = true
   return M.beans
+end
+
+function M.build_index(dir)
+  dir = dir or vim.fn.getcwd()
+  local project_root = utils.find_project_root(dir)
+  if not project_root then
+    return {}
+  end
+  M.beans = {}
+  if cache_lookup(project_root) then return M.beans end
+  local state = new_state()
+  for _, file in ipairs(utils.find_java_files(project_root)) do
+    process_file(state, file)
+  end
+  return finish(state, project_root)
+end
+
+-- Non-blocking variant: file discovery in a background job, then files
+-- processed in small time-sliced chunks (indexer.each_chunked) so the UI
+-- stays responsive. cb(beans) fires on the main loop when done.
+-- Concurrent calls for the same root share one run.
+M._async_pending = nil
+function M.build_index_async(dir, cb)
+  cb = cb or function() end
+  local project_root = utils.find_project_root(dir or vim.fn.getcwd())
+  if not project_root then cb({}); return end
+  local pending = M._async_pending
+  if pending and pending.root == project_root then
+    pending.cbs[#pending.cbs + 1] = cb
+    return
+  end
+  pending = { root = project_root, cbs = { cb } }
+  M._async_pending = pending
+  local function drain(result)
+    M._async_pending = nil
+    for _, fn in ipairs(pending.cbs) do fn(result) end
+  end
+  utils.find_files_async(project_root, { "*.java", "*.kt" }, function(files)
+    M.beans = {}
+    if cache_lookup(project_root, files) then drain(M.beans); return end
+    local state = new_state()
+    indexer.each_chunked(files, function(f) process_file(state, f) end,
+      { label = "Indexing beans" },
+      function() drain(finish(state, project_root)) end)
+  end)
 end
 
 function M.group_by_type()

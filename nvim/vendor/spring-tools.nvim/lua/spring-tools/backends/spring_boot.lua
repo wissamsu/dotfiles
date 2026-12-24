@@ -122,22 +122,15 @@ function SpringBootBackend:_is_docker_compose(proj)
   return false
 end
 
-SpringBootBackend._dc_cache = {}
+-- Derived straight from docker_files' background-refreshed `docker ps`
+-- snapshot (2s TTL there), so this stays a cheap string scan and never
+-- spawns a subprocess itself.
 function SpringBootBackend:_docker_running(service_name)
   if not service_name then return false end
-  local now = os.time()
-  local cache = SpringBootBackend._dc_cache
-  if cache[service_name] and now - cache[service_name].time < 30 then
-    return cache[service_name].result
-  end
-  -- One shared cached `docker ps` for all projects instead of a
-  -- subprocess per project per load.
-  local running = false
   for _, name in ipairs(require("spring-tools.docker_files")._ps_names()) do
-    if name:find(service_name, 1, true) then running = true; break end
+    if name:find(service_name, 1, true) then return true end
   end
-  cache[service_name] = { time = now, result = running }
-  return running
+  return false
 end
 
 function SpringBootBackend:_read_config_port(proj)
@@ -174,20 +167,49 @@ function SpringBootBackend:_parse_yaml_port(lines)
   end
 end
 
+-- One shared, background-refreshed `ss -tlnp` snapshot for ALL ports.
+-- (Previously each port spawned its own `ss` process: a dashboard load
+-- over N sibling services launched N concurrent subprocesses.)
+SpringBootBackend._ss_cache = { ports = {}, time = 0, refreshing = false }
+SpringBootBackend._port_cache = SpringBootBackend._ss_cache -- compat alias
+
+--- Parse `ss -tlnp` output into a set of listening local ports.
+--- Local address is field 4 ("0.0.0.0:8080", "[::]:8080", "*:80"); the
+--- peer address (field 5) is ignored so e.g. :80801 never matches 8080.
+function SpringBootBackend._parse_ss_ports(stdout)
+  local ports = {}
+  for line in (stdout or ""):gmatch("[^\n]+") do
+    local addr = line:match("^%s*%S+%s+%S+%s+%S+%s+(%S+)")
+    local p = addr and addr:match(":(%d+)$")
+    if p then ports[p] = true end
+  end
+  return ports
+end
+
+-- Non-blocking port check: returns the last snapshot's answer instantly
+-- and refreshes it with ONE background `ss -tlnp` when stale (>2s, same
+-- TTL as docker_files' `docker ps`) or never checked. Single-flight
+-- globally (not per port) and backed off on failure (`time` doubles as
+-- last-attempt), so a 1s dashboard poll never spawns a subprocess per
+-- service. The next poll picks up the fresh result.
 function SpringBootBackend:_port_listening(port)
   if not port then return false end
-  local cache = SpringBootBackend._port_cache or {}
-  SpringBootBackend._port_cache = cache
-  local now = os.time()
-  if cache[port] and now - cache[port].time < 15 then
-    return cache[port].result
+  local snap = SpringBootBackend._ss_cache
+  if (os.time() - snap.time) >= 2 and not snap.refreshing and vim.fn.executable("ss") == 1 then
+    snap.refreshing = true
+    snap.time = os.time() -- attempt time: failure backs off for the TTL too
+    local ok = pcall(vim.system, { "ss", "-tlnp" }, { text = true, timeout = 10000 }, function(res)
+      vim.schedule(function()
+        snap.refreshing = false
+        if res.code == 0 and res.stdout then
+          snap.ports = SpringBootBackend._parse_ss_ports(res.stdout)
+          snap.time = os.time()
+        end
+      end)
+    end)
+    if not ok then snap.refreshing = false end
   end
-  local handle = io.popen("ss -tlnp 2>/dev/null | grep -q :" .. port .. " && echo yes || echo no")
-  if not handle then return false end
-  local result = handle:read("*a"):gsub("%s+", "")
-  handle:close()
-  cache[port] = { time = now, result = result == "yes" }
-  return result == "yes"
+  return snap.ports[tostring(port)] or false
 end
 
 function SpringBootBackend:get_logs(proj)

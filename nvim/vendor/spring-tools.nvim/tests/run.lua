@@ -238,6 +238,44 @@ if ok_ce then
   check("config @Value usage", #usages == 1 and usages[1].key == "app.name", vim.inspect(usages))
 end
 
+-- Config metadata: field_doc over Javadoc (*/ */) and // comments.
+-- Regression: gsub's 2nd return (count) expanded into table.insert
+-- (E5108 "wrong number of arguments to 'insert'" on tab 5).
+do
+  local ok_cm, cm = pcall(require, "spring-tools.config_metadata")
+  check("config_metadata loads", ok_cm)
+  if ok_cm then
+    local tmp = vim.fn.tempname()
+    local src = tmp .. "/src/main/java/com/example"
+    vim.fn.mkdir(src, "p")
+    vim.fn.writefile({ "<project></project>" }, tmp .. "/pom.xml")
+    vim.fn.writefile({
+      "package com.example;",
+      "import org.springframework.boot.context.properties.ConfigurationProperties;",
+      "@ConfigurationProperties(prefix = \"app\")",
+      "public class AppProps {",
+      "    /**",
+      "     * The display name.",
+      "     * Shown in UI.",
+      "     */",
+      "    private String displayName;",
+      "    // The retry count.",
+      "    private int retries;",
+      "}",
+    }, src .. "/AppProps.java")
+    local ok, entries = pcall(cm.build_index, tmp)
+    local by = {}
+    if ok then for _, e in ipairs(entries) do by[e.name] = e end end
+    check("config_metadata javadoc field_doc",
+      ok and by["app.display-name"] ~= nil
+        and by["app.display-name"].description == "The display name. Shown in UI.",
+      ok and vim.inspect(by["app.display-name"]) or entries)
+    check("config_metadata // field_doc",
+      ok and by["app.retries"] ~= nil and by["app.retries"].description == "The retry count.",
+      ok and vim.inspect(by["app.retries"]) or entries)
+  end
+end
+
 -- OpenAPI static: JSON spec -> endpoints, YAML spec -> endpoints, drift
 local ok_oa, openapi = pcall(require, "spring-tools.openapi")
 check("openapi loads", ok_oa)
@@ -611,6 +649,54 @@ if ok_db then
   cfgd.options.dashboard.poll_seconds = saved_dpoll
   local out_mod = require("spring-tools.ui.output")
   check("output focus_sidebar helper exists", type(out_mod._focus_sidebar) == "function")
+end
+
+-- Dashboard status checks are non-blocking: ss parsing is pure, the
+-- port/docker lookups return a stale snapshot instantly (never a
+-- subprocess on the UI thread), and config reads are TTL-cached.
+do
+  local ok_sb, sb = pcall(require, "spring-tools.backends.spring_boot")
+  check("spring_boot backend loads", ok_sb)
+  if ok_sb then
+    local sample = table.concat({
+      "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process",
+      "LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"java\",pid=1,fd=1))",
+      "LISTEN 0 4096 [::]:80801 [::]:* users:((\"java\",pid=2,fd=1))",
+      "LISTEN 0 4096 127.0.0.1:6379 0.0.0.0:*",
+      "ESTAB  0 0 127.0.0.1:8080 127.0.0.1:9999",
+    }, "\n")
+    local parsed = sb._parse_ss_ports(sample)
+    check("ss parse: local ports only, 80801 != 8080",
+      parsed["8080"] == true and parsed["80801"] == true and parsed["6379"] == true
+        and parsed["9999"] == nil and parsed["80"] == nil, vim.inspect(parsed))
+    local t0 = vim.uv.now()
+    local listening = sb:_port_listening("65001") -- never checked: must not block on ss
+    check("port check non-blocking (stale snapshot)",
+      type(listening) == "boolean" and (vim.uv.now() - t0) < 1000, listening)
+    check("port check nil-safe", sb:_port_listening(nil) == false)
+  end
+  local ok_ports2, ports2 = pcall(require, "spring-tools.ports")
+  check("ports module reloads", ok_ports2)
+  if ok_ports2 then
+    local tmp = vim.fn.tempname()
+    vim.fn.mkdir(tmp .. "/src/main/resources", "p")
+    vim.fn.writefile({ "server.port=18083" }, tmp .. "/src/main/resources/application.properties")
+    local c1 = ports2.read_config(tmp)
+    local c2 = ports2.read_config(tmp)
+    check("ports config cached (same table, port read)",
+      c1 == c2 and c1["server.port"] == "18083" and ports2.get_http_port(tmp) == "18083")
+    ports2.invalidate_config_cache(tmp)
+    check("ports cache invalidates per-root",
+      ports2._config_cache[tmp] == nil and ports2.read_config(tmp)["server.port"] == "18083")
+    ports2.invalidate_config_cache()
+  end
+  local ok_df2, df2 = pcall(require, "spring-tools.docker_files")
+  if ok_df2 then
+    df2.invalidate()
+    local t0 = vim.uv.now()
+    local names = df2._ps_names() -- cold cache: returns instantly, refreshes in bg
+    check("docker ps snapshot non-blocking", type(names) == "table" and (vim.uv.now() - t0) < 1000)
+  end
 end
 
 -- Doctor + debug config builders (no side effects)
@@ -1175,6 +1261,94 @@ do
   check("render_tabs numbers are 1..9 in order", nums_in_order, numrow)
   check("render_tabs has no dot indicator", labelrow:find("•", 1, true) == nil, labelrow)
   for _, n in ipairs(sidebar.tab_order) do sidebar.views[n] = saved[n] end
+end
+
+-- Sidebar selection: identity preserved across refresh/loading states,
+-- and activate() syncs from the real cursor row. Regression: expanding
+-- in Endpoints/Tests toggled the wrong row and snapped the cursor to
+-- the top because a transient 1-item loading state clamped selected.
+do
+  local sidebar2 = require("spring-tools.ui.sidebar")
+  local saved_view, saved_name = sidebar2.views[sidebar2.view], sidebar2.view
+  local fake_items = {
+    { type = "header", label = "one", section_key = "one" },
+    { type = "header", label = "two", section_key = "two" },
+    { type = "header", label = "three", section_key = "three" },
+  }
+  local activated = nil
+  local fake = {
+    title = "Fake",
+    items = fake_items,
+    header = function() return { { "Fake", "SpringToolsHeader" } } end,
+    load_items = function(self) self.items = fake_items end,
+    render_item = function(_, item) return { { item.label, "" } } end,
+    on_activate = function(_, idx) activated = idx end,
+  }
+  sidebar2.views[saved_name] = fake
+  local ok_open, open_err = pcall(sidebar2.open)
+  check("sidebar opens headless for selection tests", ok_open, open_err)
+  if ok_open then
+    sidebar2.selected = 2
+    sidebar2.refresh()
+    check("refresh keeps selection by identity", sidebar2.selected == 2, sidebar2.selected)
+    -- transient loading state must not destroy the selection
+    fake_items = { { type = "loading", label = "Indexing..." } }
+    sidebar2.refresh()
+    check("loading refresh preserves selected", sidebar2.selected == 2, sidebar2.selected)
+    -- real items return with a new row inserted above: follow identity
+    fake_items = {
+      { type = "header", label = "zero", section_key = "zero" },
+      { type = "header", label = "one", section_key = "one" },
+      { type = "header", label = "two", section_key = "two" },
+      { type = "header", label = "three", section_key = "three" },
+    }
+    sidebar2.refresh()
+    check("selection follows identity after insertion", sidebar2.selected == 3, sidebar2.selected)
+    -- stale selected + real cursor on row of item 4: activate must
+    -- sync from the cursor, not dispatch the stale index
+    sidebar2.selected = 1
+    local row4 = sidebar2.item_rows[4] and sidebar2.item_rows[4].first
+    if row4 then vim.api.nvim_win_set_cursor(sidebar2.win, { row4, 0 }) end
+    sidebar2.activate()
+    check("activate syncs from cursor row", activated == 4, activated)
+    sidebar2.close()
+  end
+  sidebar2.views[saved_name] = saved_view
+end
+
+-- Endpoints async: overlapping scans for different roots each deliver
+-- their own snapshot (previously both accumulated into shared globals
+-- and reset each other, yielding empty/wrong per-project sections).
+do
+  local ok_ep, epmod = pcall(require, "spring-tools.endpoints")
+  check("endpoints module loads for async test", ok_ep)
+  if ok_ep then
+    local function mkroot(tag, path)
+      local r = vim.fn.tempname() .. "-" .. tag
+      local d = r .. "/src/main/java/com/example"
+      vim.fn.mkdir(d, "p")
+      vim.fn.writefile({ "<project></project>" }, r .. "/pom.xml")
+      vim.fn.writefile({
+        "package com.example;",
+        "import org.springframework.web.bind.annotation.*;",
+        "@RestController",
+        "public class C" .. tag .. " {",
+        "    @GetMapping('" .. path .. "') public String x() { return \"\"; }",
+        "}",
+      }, d .. "/C" .. tag .. ".java")
+      return r
+    end
+    local ra, rb = mkroot("Aaa", "/aaa"), mkroot("Bbb", "/bbb")
+    local got = {}
+    epmod.scan_endpoints_async(ra, function(res) got.a = res end)
+    epmod.scan_endpoints_async(rb, function(res) got.b = res end)
+    local done = vim.wait(10000, function() return got.a ~= nil and got.b ~= nil end, 50)
+    local pa = got.a and got.a.rest and got.a.rest[1] and got.a.rest[1].path
+    local pb = got.b and got.b.rest and got.b.rest[1] and got.b.rest[1].path
+    check("concurrent endpoint scans keep own snapshots",
+      done and pa == "/aaa" and pb == "/bbb", vim.inspect({ a = pa, b = pb }))
+    check("no pending endpoint scans left", not epmod._has_pending())
+  end
 end
 
 print(failures == 0 and "ALL TESTS PASSED" or ("FAILURES: " .. failures))

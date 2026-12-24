@@ -1,5 +1,6 @@
 local utils = require("spring-tools.utils")
 local project_mod = require("spring-tools.project")
+local indexer = require("spring-tools.indexer")
 
 local M = {}
 
@@ -251,6 +252,51 @@ function M.build_index(root, force)
   local scanned = scan_root(root, force)
   M.entities, M.repositories, M.migrations = scanned.entities, scanned.repositories, scanned.migrations
   return M
+end
+
+-- Non-blocking variant of build_index: background file discovery +
+-- time-sliced chunked reading (see indexer.each_chunked). Cache hits
+-- (mtime-validated, no glob) still resolve immediately. cb(M) fires on
+-- the main loop when done.
+-- True when a cached scan for root exists and is still mtime-valid
+-- (cheap: getftime over previously scanned files only, no glob).
+function M.cache_valid(root)
+  local cached = root and root_cache[root] or nil
+  return cached ~= nil and sig_valid(cached.files) and sig_valid(cached.migration_files)
+end
+
+function M.build_index_async(root, force, cb)
+  if type(force) == "function" and cb == nil then cb = force; force = nil end
+  cb = cb or function() end
+  root = root or utils.find_project_root(vim.fn.getcwd())
+  if not root then cb(M); return end
+  local cached = not force and root_cache[root] or nil
+  if cached and sig_valid(cached.files) and sig_valid(cached.migration_files) then
+    M.entities, M.repositories, M.migrations = cached.result.entities, cached.result.repositories, cached.result.migrations
+    cb(M)
+    return
+  end
+  utils.find_files_async(root, { "*.java", "*.kt" }, function(files)
+    local entities, repositories = {}, {}
+    indexer.each_chunked(files, function(file)
+      local ok, lines = pcall(vim.fn.readfile, file)
+      if ok and lines then
+        local ents, repos = scan_file(file, lines)
+        for _, e in ipairs(ents) do entities[#entities + 1] = e end
+        for _, r in ipairs(repos) do repositories[#repositories + 1] = r end
+      end
+    end, { label = "Indexing entities" }, function()
+      table.sort(entities, function(a, b) return a.name < b.name end)
+      table.sort(repositories, function(a, b) return a.name < b.name end)
+      local migrations = find_migrations(root)
+      local migration_files = {}
+      for _, m in ipairs(migrations) do migration_files[#migration_files + 1] = m.file end
+      local result = { entities = entities, repositories = repositories, migrations = migrations }
+      root_cache[root] = { files = sig_of(files), migration_files = sig_of(migration_files), result = result }
+      M.entities, M.repositories, M.migrations = result.entities, result.repositories, result.migrations
+      cb(M)
+    end)
+  end)
 end
 
 -- Invalidate on write so the auto-refresh after a save rescans (once),

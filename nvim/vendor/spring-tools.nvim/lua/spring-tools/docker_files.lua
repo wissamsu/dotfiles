@@ -77,31 +77,62 @@ function M.tag(root)
   return vim.fn.fnamemodify(root, ":t"):lower()
 end
 
-local cache = {}
+local cache = {} -- key -> { result, time, refreshing }
 
-local function cached(key, ttl, fn)
-  local now = os.time()
-  local hit = cache[key]
-  if hit and now - hit.time < ttl then return hit.result end
-  local result = fn()
-  cache[key] = { time = now, result = result }
-  return result
-end
-
---- Drop all cached running/image results (called after compose/build
---- jobs finish and on manual dashboard refresh, so statuses are fresh).
+-- Drop all cached running/image results (called after compose/build
+-- jobs finish and on manual dashboard refresh, so statuses are fresh).
+-- The next query just returns the empty/stale value and re-fetches in
+-- the background; a refresh already in flight may still land afterwards
+-- (its data is by definition newer than the invalidation).
 function M.invalidate()
   cache = {}
 end
 
---- All running container names in ONE `docker ps` call (cached 2s),
---- instead of a subprocess per compose file on every dashboard load.
-local function ps_names()
-  return cached("__ps_names", 2, function()
-    local out = vim.fn.systemlist({ "docker", "ps", "--format", "{{.Names}}" })
-    if vim.v.shell_error ~= 0 then return {} end
-    return out
+local function split_lines(out)
+  local r = {}
+  for l in (out or ""):gmatch("[^\n]+") do r[#r + 1] = l end
+  return r
+end
+
+-- Fire one background `cmd` per key (single-flight); its result lands in
+-- the cache via vim.schedule. Never blocks the UI thread: callers get
+-- the last known value immediately (stale-while-revalidate).
+local function spawn_refresh(key, cmd, extract)
+  local entry = cache[key]
+  if entry and entry.refreshing then return end
+  -- Back off after a failure (e.g. daemon down fast-fails `docker ps`):
+  -- without this the 1s dashboard poll would respawn it every tick.
+  -- invalidate() clears the entry, so a manual refresh retries at once.
+  if entry and entry.failed_at and (os.time() - entry.failed_at) < 10 then return end
+  if vim.fn.executable(cmd[1]) ~= 1 then return end
+  entry = entry or {}
+  entry.refreshing = true
+  cache[key] = entry
+  local ok = pcall(vim.system, cmd, { text = true, timeout = 10000 }, function(res)
+    vim.schedule(function()
+      if res.code == 0 and res.stdout then
+        cache[key] = { result = extract(res.stdout), time = os.time(), refreshing = false }
+      else
+        local cur = cache[key]
+        if cur then cur.refreshing = false; cur.failed_at = os.time() end
+      end
+    end)
   end)
+  if not ok then entry.refreshing = false; entry.failed_at = os.time() end
+end
+
+local function stale_cached(key, ttl, cmd, extract)
+  local hit = cache[key]
+  if hit and hit.result ~= nil and (os.time() - hit.time) < ttl then return hit.result end
+  spawn_refresh(key, cmd, extract)
+  return (hit and hit.result) or {}
+end
+
+--- All running container names in ONE `docker ps` call (cached 2s,
+--- refreshed in the background), instead of a subprocess per compose
+--- file on every dashboard load. Returns the last known list instantly.
+local function ps_names()
+  return stale_cached("__ps_names", 2, { "docker", "ps", "--format", "{{.Names}}" }, split_lines)
 end
 
 M._ps_names = ps_names
@@ -121,14 +152,11 @@ function M.running(compose_file)
 end
 
 --- True when an image for tag exists locally (exact or repo-suffixed
---- like `samaritan-<tag>:latest`). One cached `docker images` call.
+--- like `samaritan-<tag>:latest`). One cached `docker images` call,
+--- refreshed in the background.
 function M.image_built(tag)
   if not tag or tag == "" then return false end
-  local images = cached("__images", 10, function()
-    local out = vim.fn.systemlist({ "docker", "images", "--format", "{{.Repository}}:{{.Tag}}" })
-    if vim.v.shell_error ~= 0 then return {} end
-    return out
-  end)
+  local images = stale_cached("__images", 10, { "docker", "images", "--format", "{{.Repository}}:{{.Tag}}" }, split_lines)
   local want = tag:find(":", 1, true) and tag or (tag .. ":latest")
   for _, e in ipairs(images) do
     local repo = e:match("^(.*):[^:/]+$") or e
