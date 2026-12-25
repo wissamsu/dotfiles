@@ -628,6 +628,35 @@ if ok_df then
   check("docker_files running(missing file) false", docker_files.running(ws .. "/nope.yaml") == false)
   check("docker_files invalidate works", pcall(docker_files.invalidate)
     and docker_files.running(ws .. "/nope.yaml") == false)
+  -- Sibling compose files share one Compose project (dir basename), so
+  -- running-from-labels must key on config_files, not <project>-<svc> names.
+  -- Lines mimic real `docker ps --format '{{.Names}}<US>{{.Labels}}'`
+  -- output: .Labels is a slice rendered comma-joined `k=v,k=v,...`.
+  local US = "\31"
+  local function psline(name, cfg)
+    return name .. US .. "com.docker.compose.project.config_files=" .. cfg
+      .. ",com.docker.compose.project.working_dir=" .. svc
+      .. ",com.docker.compose.project=svc-a,com.docker.compose.service=kafka"
+  end
+  local ps_lines = {
+    psline("svc-a-kafka-1", svc .. "/compose.yaml"),
+    psline("svc-a-kafka-ui-1", svc .. "/compose.yaml"),
+    "plain-1" .. US,
+  }
+  check("docker_files running-labels compose.yaml running",
+    docker_files._running_from_ps(ps_lines, svc .. "/compose.yaml") == true)
+  local sib_running, sib_saw = docker_files._running_from_ps(ps_lines, svc .. "/compose2.yaml")
+  check("docker_files running-labels sibling compose2.yaml not running",
+    sib_running == false and sib_saw == true)
+  local both_lines = { psline("svc-a-kafka-1", svc .. "/compose.yaml," .. svc .. "/compose2.yaml") }
+  check("docker_files running-labels multi-file compose2.yaml running",
+    docker_files._running_from_ps(both_lines, svc .. "/compose2.yaml") == true)
+  check("docker_files running-labels extract stops at next label",
+    docker_files._extract_config_files(psline("x-1", svc .. "/compose.yaml")) == svc .. "/compose.yaml")
+  local legacy_lines = { "svc-a-kafka-1" .. US .. "com.docker.compose.project=svc-a", "plain-1" .. US }
+  local legacy_running, legacy_saw = docker_files._running_from_ps(legacy_lines, svc .. "/compose.yaml")
+  check("docker_files running-labels legacy no-label signals fallback",
+    legacy_running == false and legacy_saw == false)
   check("docker_files has_docker", docker_files.has_docker(svc) and not docker_files.has_docker(ws .. "/nope"))
 end
 

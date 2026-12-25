@@ -137,31 +137,130 @@ end
 
 M._ps_names = ps_names
 
---- True when any container of this compose project is running. The
---- compose project name is the compose file's directory basename;
---- containers are named `<project>-<service>-<n>`. False for missing
---- files or when Docker itself is unavailable.
----@param compose_file path to the compose file (used to determine which
---- compose project containers to check, so that multiple compose files
---- in the same project are handled correctly).
-function M.running(compose_file)
-  if not compose_file or vim.fn.filereadable(compose_file) ~= 1 then return false end
-  local compose_basename = vim.fn.fnamemodify(compose_file, ":t")
-  local proj = vim.fn.fnamemodify(vim.fn.fnamemodify(compose_file, ":h"), ":t"):lower()
-  if proj == "" then return false end
-  -- Try to get container names specific to this compose file ONLY.
-  -- If docker-compose is unavailable or fails, return false (do NOT fall back
-  -- to checking all containers by project name, as that would incorrectly
-  -- flag all compose files in the same project as running).
-  local ok, cmd_output = pcall(function()
-    return vim.fn.systemlist({ "docker-compose", "-f", compose_file, "ps", "--format", "{{.Names}}" })
-  end)
+-- Unit separator between fields in `docker ps --format` output, so
+-- neither container names nor (comma-separated) label values can
+-- collide with the delimiter.
+local PS_SEP = "\31"
+
+local function canon(path)
+  if not path or path == "" then return path end
+  return vim.fn.resolve(vim.fn.fnamemodify(path, ":p"))
+end
+
+--- Does a `com.docker.compose.project.config_files` label value (a
+--- comma-separated list of the compose files used to create the
+--- container) include `compose_file`? Returns matched, saw_label:
+--- saw_label is false when the container carries no such label at
+--- all (pre-v2 / non-Compose containers), so callers can fall back.
+function M._config_files_match(value, compose_file)
+  if not value or value == "" then return false, false end
+  local target = canon(compose_file)
+  for entry in value:gmatch("[^,]+") do
+    entry = vim.fn.trim(entry)
+    if entry ~= "" and canon(entry) == target then return true, true end
+  end
+  return false, true
+end
+
+local CONFIG_FILES_KEY = "com.docker.compose.project.config_files="
+
+--- Extract the config_files value from one `docker ps --format
+--- '{{.Names}}<US>{{.Labels}}'` line. In `ps` (unlike `inspect`)
+--- .Labels is a []string rendered comma-joined as `k=v,k=v,...`,
+--- and `index .Labels "<key>"` fails outright ("cannot index
+--- slice/array with type string", exit 1) -- so the value has to be
+--- parsed out of the joined string. The value itself is a
+--- comma-separated path list, so it ends at a comma that starts
+--- the next `key=` label; commas inside the path list are followed
+--- by `/` (absolute paths) and never match that.
+function M._extract_config_files(line)
+  local s = line:find(CONFIG_FILES_KEY, 1, true)
+  if not s then return nil end
+  local rest = line:sub(s + #CONFIG_FILES_KEY)
+  local i = 1
+  while true do
+    local c = rest:find(",", i, true)
+    if not c then return rest end
+    if rest:sub(c + 1):match("^[%w._%-]+=") then return rest:sub(1, c - 1) end
+    i = c + 1
+  end
+end
+
+--- Scan `docker ps` lines of the form
+--- `<name><US><k=v,k=v,...>` (see _extract_config_files); true when
+--- any container was created from `compose_file`. Second return is
+--- false when no line carried the label at all (legacy containers
+--- without it).
+function M._running_from_ps(lines, compose_file)
+  local saw_label = false
+  for _, line in ipairs(lines or {}) do
+    local value = M._extract_config_files(line)
+    if value ~= nil then
+      saw_label = true
+      local matched = M._config_files_match(value, compose_file)
+      if matched then return true, true end
+    end
+  end
+  return false, saw_label
+end
+
+local function legacy_running(compose_file, proj)
+  local cmd = nil
+  if vim.fn.executable("docker-compose") == 1 then
+    cmd = { "docker-compose", "-f", compose_file, "ps", "--format", "{{.Names}}" }
+  elseif vim.fn.executable("docker") == 1 then
+    cmd = { "docker", "compose", "-f", compose_file, "ps", "--format", "{{.Names}}" }
+  end
+  if not cmd then return false end
+  local ok, cmd_output = pcall(function() return vim.fn.systemlist(cmd) end)
   if ok and cmd_output and #cmd_output > 0 then
     for _, name in ipairs(cmd_output) do
       if name:sub(1, #proj + 1) == proj .. "-" then return true end
     end
   end
   return false
+end
+
+--- True when a container created from exactly this compose file is
+--- running.
+---
+--- The compose project name is only the compose file's directory
+--- basename, so sibling files in one directory (compose.yaml and
+--- compose2.yaml in the project root) share one project and even
+--- service names: `docker compose -f compose2.yaml ps` happily
+--- lists the containers `up`ed from compose.yaml. Project/service
+--- name matching therefore cannot tell such files apart.
+---
+--- Compose itself records the exact file(s) used on each container
+--- in the `com.docker.compose.project.config_files` label, so that
+--- label is authoritative: a container counts only when its label
+--- lists this file. Only when no running container carries the
+--- label (legacy Compose v1 containers) do we fall back to the
+--- old per-file `compose ps` name check.
+---@param compose_file path to the compose file to check.
+function M.running(compose_file)
+  if not compose_file or vim.fn.filereadable(compose_file) ~= 1 then return false end
+  local proj = vim.fn.fnamemodify(vim.fn.fnamemodify(compose_file, ":h"), ":t"):lower()
+  if proj == "" then return false end
+
+  if vim.fn.executable("docker") == 1 then
+    -- NOTE: {{.Labels}} (whole slice), not {{index .Labels "<key>"}}:
+    -- in `docker ps` templates .Labels is a slice, indexing it by
+    -- string errors out and defeats the whole label check.
+    local fmt = "{{.Names}}" .. PS_SEP .. "{{.Labels}}"
+    local ok, lines = pcall(function()
+      return vim.fn.systemlist({ "docker", "ps", "--format", fmt })
+    end)
+    if ok and vim.v.shell_error == 0 and lines then
+      if #lines == 0 then return false end -- nothing running at all
+      local matched, saw_label = M._running_from_ps(lines, compose_file)
+      if matched then return true end
+      -- Some container carries the label, but none from this file:
+      -- authoritative "not running", do not fall back to project names.
+      if saw_label then return false end
+    end
+  end
+  return legacy_running(compose_file, proj)
 end
 
 --- True when an image for tag exists locally (exact or repo-suffixed
