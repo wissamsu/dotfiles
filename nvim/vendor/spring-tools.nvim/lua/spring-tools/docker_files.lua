@@ -141,12 +141,25 @@ M._ps_names = ps_names
 --- compose project name is the compose file's directory basename;
 --- containers are named `<project>-<service>-<n>`. False for missing
 --- files or when Docker itself is unavailable.
+---@param compose_file path to the compose file (used to determine which
+--- compose project containers to check, so that multiple compose files
+--- in the same project are handled correctly).
 function M.running(compose_file)
   if not compose_file or vim.fn.filereadable(compose_file) ~= 1 then return false end
+  local compose_basename = vim.fn.fnamemodify(compose_file, ":t")
   local proj = vim.fn.fnamemodify(vim.fn.fnamemodify(compose_file, ":h"), ":t"):lower()
   if proj == "" then return false end
-  for _, name in ipairs(ps_names()) do
-    if name:sub(1, #proj + 1) == proj .. "-" then return true end
+  -- Try to get container names specific to this compose file ONLY.
+  -- If docker-compose is unavailable or fails, return false (do NOT fall back
+  -- to checking all containers by project name, as that would incorrectly
+  -- flag all compose files in the same project as running).
+  local ok, cmd_output = pcall(function()
+    return vim.fn.systemlist({ "docker-compose", "-f", compose_file, "ps", "--format", "{{.Names}}" })
+  end)
+  if ok and cmd_output and #cmd_output > 0 then
+    for _, name in ipairs(cmd_output) do
+      if name:sub(1, #proj + 1) == proj .. "-" then return true end
+    end
   end
   return false
 end

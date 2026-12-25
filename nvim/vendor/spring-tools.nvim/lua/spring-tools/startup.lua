@@ -163,7 +163,7 @@ function M.start_all(opts)
         end
         -- Collect ALL docker compose files in project root
         local compose_files = {}
-        for _, fname in ipairs({ "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose2.yml", "docker-compose2.yaml" }) do
+        for _, fname in ipairs({ "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose2.yml", "docker-compose2.yaml", "compose2.yml", "compose2.yaml" }) do
           local path = proj.root .. "/" .. fname
           if vim.fn.filereadable(path) == 1 then table.insert(compose_files, path) end
         end
