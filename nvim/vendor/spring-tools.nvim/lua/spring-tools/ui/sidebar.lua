@@ -264,6 +264,11 @@ function M.item_identity(item)
     tostring(item.type),
     tostring(item.section_key or item.key or ""),
     tostring(item.project_root or (item.project and item.project.root) or ""),
+    -- compose_file/dockerfile distinguish sibling rows that share a
+    -- label (e.g. "docker compose up -d" under compose.yaml vs
+    -- compose2.yaml); without them selection snaps to the first match.
+    tostring(item.compose_file or ""),
+    tostring(item.dockerfile or ""),
     tostring(item.label or ""),
     ep and (tostring(ep.method or "") .. " " .. tostring(ep.path or "")) or tostring(item.path or ""),
     item.test and tostring(item.test.class) or "",

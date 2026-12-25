@@ -599,6 +599,21 @@ if ok_su then
   check("startup classify DOWN ready (responding)", startup.classify("DOWN", nil) == "ready")
   check("startup classify HTTP 401 ready", startup.classify(nil, "HTTP 401 for http://x") == "ready")
   check("startup classify conn-refused waits", startup.classify(nil, "curl exited 7 for http://x") == "wait")
+  -- stop_all candidates: only actually-running compose files, across
+  -- workspace root + project roots (not every sibling file on disk).
+  local sroot = vim.fn.tempname()
+  local ssvc = sroot .. "/svc"
+  vim.fn.mkdir(ssvc, "p")
+  for _, d in ipairs({ sroot, ssvc }) do
+    vim.fn.writefile({ "services: {}" }, d .. "/compose.yaml")
+    vim.fn.writefile({ "services: {}" }, d .. "/compose2.yaml")
+    vim.fn.writefile({ "services: {}" }, d .. "/docker-compose2.yml")
+  end
+  local running_set = { [sroot .. "/compose.yaml"] = true, [ssvc .. "/docker-compose2.yml"] = true }
+  local downs = startup._running_compose_files({ sroot, ssvc, sroot }, function(f) return running_set[f] == true end)
+  check("startup stop_all downs only running compose files (incl. workspace root)",
+    #downs == 2 and downs[1] == sroot .. "/compose.yaml" and downs[2] == ssvc .. "/docker-compose2.yml",
+    vim.inspect(downs))
 end
 
 -- Docker files: compose/Dockerfile discovery + root-context build detection
@@ -1343,6 +1358,13 @@ do
     sidebar2.close()
   end
   sidebar2.views[saved_name] = saved_view
+  -- Sibling compose rows share type/root/label; identity must
+  -- distinguish them by file or selection snaps to the first match.
+  local id1 = sidebar2.item_identity({ type = "docker_cmd", label = "docker compose up -d",
+    project_root = "/x", compose_file = "/x/compose.yaml" })
+  local id2 = sidebar2.item_identity({ type = "docker_cmd", label = "docker compose up -d",
+    project_root = "/x", compose_file = "/x/compose2.yaml" })
+  check("sidebar identity distinguishes sibling compose rows", id1 ~= id2, id1 .. " vs " .. id2)
 end
 
 -- Endpoints async: overlapping scans for different roots each deliver

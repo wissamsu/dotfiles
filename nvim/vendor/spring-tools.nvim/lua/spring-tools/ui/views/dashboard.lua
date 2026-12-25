@@ -183,7 +183,9 @@ local function run_compose_file(compose_file, cmd_str)
 end
 
 function M:load_items(opts)
-  opts = opts or {}
+  -- sidebar.refresh(force) passes a boolean (R key); other views take
+  -- load_items(force). Normalize: non-table opts means a full reload.
+  if type(opts) ~= "table" then opts = {} end
   if not opts.skip_detect then
     state.set_projects(project.detect_projects(), project.workspace_root)
     docker_files.invalidate()
@@ -266,6 +268,8 @@ function M:load_items(opts)
                 compose_file = p, project_root = proj.root, cmd_args = "up -d", indent = indent + 2 }
               M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d --build",
                 compose_file = p, project_root = proj.root, cmd_args = "up -d --build", indent = indent + 2 }
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose down",
+                compose_file = p, project_root = proj.root, cmd_args = "down", indent = indent + 2 }
             end
           end
         end
@@ -307,6 +311,8 @@ function M:load_items(opts)
                 compose_file = cf, project_root = proj.root, cmd_args = "up -d", indent = indent + 2 }
               M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose up -d --build",
                 compose_file = cf, project_root = proj.root, cmd_args = "up -d --build", indent = indent + 2 }
+              M.items[#M.items + 1] = { type = "docker_cmd", label = "docker compose down",
+                compose_file = cf, project_root = proj.root, cmd_args = "down", indent = indent + 2 }
             end
           end
           if df then
@@ -563,13 +569,10 @@ function M:on_activate(idx)
     run_compose_file(item.compose_file, item.cmd_args or "up -d")
     return
   end
-  -- Compose row: Enter expands to the two `up` commands; Enter again
-  -- while running runs `docker compose down` directly.
+  -- Compose row: Enter always toggles expand/collapse (to the `up` /
+  -- `down` commands). Stopping is the explicit `docker compose down`
+  -- row under them, never a side effect of Enter while running.
   if item.type == "docker" and item.section_key then
-    if item.is_running then
-      run_compose_file(item.compose_file, "down")
-      return
-    end
     local cf = item.compose_file
     sections:toggle(item.section_key)
     refresh_light(function(it) return it.type == "docker" and it.compose_file == cf end)
