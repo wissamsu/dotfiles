@@ -154,23 +154,37 @@ return {
 				vim.api.nvim_set_hl(0, "JavaKindException", { fg = "#f0b429" })
 			end
 			set_hl()
-			local map = require("mini.map")
-			map.setup({
-				integrations = {
-					map.gen_integration.builtin_search(),
-					map.gen_integration.diagnostic(),
-					map.gen_integration.diff(),
-				},
-				symbols = { encode = map.gen_encode_symbols.dot("4x2") },
-				window = {
-					focusable = true,
-					width = 25,
-					show_integration_count = false,
-				},
-			})
+
+			-- mini.map: deferred until first <C-w>l that would open it.
+			-- setup() registers the search/diagnostic/diff integrations and
+			-- creates the MiniMap global; opening draws current state, so
+			-- nothing is lost by setting up on demand.
+			local map_loaded = false
+			local function setup_map()
+				if map_loaded then
+					return _G.MiniMap
+				end
+				map_loaded = true
+				local map = require("mini.map")
+				map.setup({
+					integrations = {
+						map.gen_integration.builtin_search(),
+						map.gen_integration.diagnostic(),
+						map.gen_integration.diff(),
+					},
+					symbols = { encode = map.gen_encode_symbols.dot("4x2") },
+					window = {
+						focusable = true,
+						width = 25,
+						show_integration_count = false,
+					},
+				})
+				return _G.MiniMap
+			end
 
 			vim.keymap.set("n", "<C-w>l", function()
 				if vim.fn.winnr("l") == vim.fn.winnr() then
+					local MiniMap = setup_map()
 					MiniMap.open()
 					vim.schedule(MiniMap.toggle_focus)
 				else
@@ -180,7 +194,7 @@ return {
 
 			vim.api.nvim_create_autocmd("WinLeave", {
 				callback = function()
-					if vim.bo.filetype == "minimap" then
+					if vim.bo.filetype == "minimap" and map_loaded then
 						vim.schedule(MiniMap.close)
 					end
 				end,
@@ -199,11 +213,35 @@ return {
 					animation = require("mini.indentscope").gen_animation.none(),
 				},
 			})
-			require("mini.diff").setup({
-				view = {
-					style = "sign",
-					signs = { add = "+", change = "~", delete = "-" },
-				},
+			-- mini.diff: deferred until first BufEnter after startup.
+			-- CursorMoved is a fallback for the initial buffer, whose
+			-- BufEnter fired before VeryLazy registered this handler;
+			-- MiniDiff.setup() auto-enables all existing buffers, so the
+			-- initial buffer still gets signs on first cursor movement.
+			local diff_loaded = false
+			local diff_load_group = vim.api.nvim_create_augroup("MiniDiffLazyLoad", { clear = true })
+			local function setup_diff()
+				if diff_loaded then
+					return
+				end
+				diff_loaded = true
+				vim.api.nvim_clear_autocmds({ group = diff_load_group })
+				require("mini.diff").setup({
+					view = {
+						style = "sign",
+						signs = { add = "+", change = "~", delete = "-" },
+					},
+				})
+			end
+			vim.api.nvim_create_autocmd("BufEnter", {
+				group = diff_load_group,
+				once = true,
+				callback = setup_diff,
+			})
+			vim.api.nvim_create_autocmd("CursorMoved", {
+				group = diff_load_group,
+				once = true,
+				callback = setup_diff,
 			})
 			local function setup_files()
 				local kind_icons = {
@@ -526,6 +564,7 @@ return {
 			end, { desc = "Toggle file explorer" })
 
 			vim.keymap.set("n", "<leader>dg", function()
+				setup_diff()
 				require("mini.diff").goto_hunk("next")
 			end, { desc = "Next git hunk" })
 			vim.api.nvim_create_autocmd("ColorScheme", { callback = set_hl })
