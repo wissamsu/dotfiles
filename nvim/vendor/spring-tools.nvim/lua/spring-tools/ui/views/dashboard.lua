@@ -335,6 +335,8 @@ function M:load_items(opts)
   -- Run-all at the bottom: starts every leaf service in dependency
   -- order, waiting for each to respond (see :SpringStartAll).
   M.items[#M.items + 1] = { type = "start_all", label = "Run all microservices", _blank_before = true }
+  -- Stop-all at the bottom: stops every leaf service and docker compose
+  M.items[#M.items + 1] = { type = "stop_all", label = "Stop all microservices", _blank_before = true }
 
   if not M._poll_timer then M._start_poll() end
 end
@@ -374,6 +376,14 @@ function M:render_item(item, selected)
       { "  \u{25b6} ", sel or "SpringToolsAccent" },
       { item.label or "Run all microservices", sel or "SpringToolsAccent" },
       { "  (eureka \u{2192} services \u{2192} gateway)", sel or "SpringToolsDim" },
+    } } }
+  end
+  if item.type == "stop_all" then
+    local sel = selected and "SpringToolsSelected" or nil
+    return { { segments = {
+      { "  \u{25b6} ", sel or "SpringToolsAccent" },
+      { item.label or "Stop all microservices", sel or "SpringToolsAccent" },
+      { "  (stops docker compose + Spring Boot)", sel or "SpringToolsDim" },
     } } }
   end
   if item.type == "docker" or item.type == "dockerfile" then
@@ -474,6 +484,10 @@ function M:on_activate(idx)
   if not item or item.type == "workspace" then return end
   if item.type == "start_all" then
     require("spring-tools.startup").start_all()
+    return
+  end
+  if item.type == "stop_all" then
+    require("spring-tools.startup").stop_all()
     return
   end
   if item.type == "parent_header" then

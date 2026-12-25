@@ -38,6 +38,7 @@ M._leaf_projects = leaf_projects
 
 local function rank(name)
   local n = tostring(name or ""):lower()
+  if n:find("config", 1, true) then return 0.5 end
   if n:find("eureka", 1, true) then return 0 end
   if n:find("gateway", 1, true) then return 3 end
   return 1
@@ -160,18 +161,87 @@ function M.start_all(opts)
         if not cmd then
           return next_step(false, name .. ": no run command (not a Spring Boot project?)")
         end
-        notify("starting " .. name .. " …")
-        local exited = {}
-        local job = backend_mod.ProcessManager:start(proj, cmd, proj.root, {
-          on_stdout = function(line)
-            pcall(function() backend_mod.ProcessManager:extract_port(proj, line) end)
-          end,
-          on_exit = function(code) exited.code = code end,
-        }, true)
-        if not job or job <= 0 then
-          return next_step(false, name .. ": failed to launch " .. table.concat(cmd, " "))
+        -- Collect ALL docker compose files in project root
+        local compose_files = {}
+        for _, fname in ipairs({ "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose2.yml", "docker-compose2.yaml" }) do
+          local path = proj.root .. "/" .. fname
+          if vim.fn.filereadable(path) == 1 then table.insert(compose_files, path) end
         end
-        wait_until_ready(vim.uv.now(), exited)
+        -- Also scan for any other *.yml or *.yaml files that look like compose files
+        if #compose_files == 0 then
+          local h = vim.loop.fs_dirscan(proj.root)
+          if h then
+            for _, f in ipairs(h) do
+              local lower = f:lower()
+              if lower:match("docker%%-?compose") or lower:match("compose$") then
+                local path = proj.root .. "/" .. f
+                if vim.fn.filereadable(path) == 1 and not vim.fn.findfile(path, "..") then
+                  table.insert(compose_files, path)
+                end
+              end
+            end
+          end
+        end
+        if #compose_files > 0 then
+          local opts = {}
+          for i, cf in ipairs(compose_files) do
+            local base = vim.fn.fnamemodify(cf, ":t")
+            table.insert(opts, i .. ". " .. base)
+          end
+          table.insert(opts, "#" .. (#compose_files + 1) .. ". Skip docker compose, start Spring Boot only")
+          table.insert(opts, "#" .. (#compose_files + 2) .. ". Custom docker compose command")
+          vim.ui.select(opts, { prompt = " " .. name .. ": " .. #compose_files .. " compose file(s) found. Choose:" }, function(choice)
+            if not choice then return next_step(false, name .. ": cancelled") end
+            local idx = tonumber(choice:match("^(%d+)"))
+            if idx and idx >= 1 and idx <= #compose_files then
+              local selected = compose_files[idx]
+              notify("running docker compose up -d for " .. name .. " using " .. vim.fn.fnamemodify(selected, ":t"))
+              vim.fn.jobstart({ "docker-compose", "-f", selected, "up", "-d" }, {
+                cwd = proj.root,
+                on_exit = function() notify("docker compose finished for " .. name) end,
+              })
+              vim.defer_fn(function() next_step(true) end, 2000)
+            elseif idx == #compose_files + 1 then
+              notify("skipping docker compose for " .. name .. ", starting Spring Boot …")
+              local exited = {}
+              local job = backend_mod.ProcessManager:start(proj, cmd, proj.root, {
+                on_stdout = function(line)
+                  pcall(function() backend_mod.ProcessManager:extract_port(proj, line) end)
+                end,
+                on_exit = function(code) exited.code = code end,
+              }, true)
+              if not job or job <= 0 then
+                return next_step(false, name .. ": failed to launch " .. table.concat(cmd, " "))
+              end
+              wait_until_ready(vim.uv.now(), exited)
+            elseif idx == #compose_files + 2 then
+              vim.ui.input({ prompt = "Enter docker compose command (e.g. up -d): ", default = "up -d" }, function(input)
+                if not input or input == "" then return next_step(false, name .. ": cancelled") end
+                notify("running: " .. input .. " for " .. name)
+                vim.fn.jobstart({ "sh", "-c", input }, {
+                  cwd = proj.root,
+                  on_exit = function() notify("docker compose finished for " .. name) end,
+                })
+                vim.defer_fn(function() next_step(true) end, 2000)
+              end)
+            else
+              next_step(true)
+            end
+          end)
+        else
+          notify("starting " .. name .. " …")
+          local exited = {}
+          local job = backend_mod.ProcessManager:start(proj, cmd, proj.root, {
+            on_stdout = function(line)
+              pcall(function() backend_mod.ProcessManager:extract_port(proj, line) end)
+            end,
+            on_exit = function(code) exited.code = code end,
+          }, true)
+          if not job or job <= 0 then
+            return next_step(false, name .. ": failed to launch " .. table.concat(cmd, " "))
+          end
+          wait_until_ready(vim.uv.now(), exited)
+        end
       end)
     end
   end
@@ -185,6 +255,46 @@ function M.start_all(opts)
     end
     pcall(function() require("spring-tools.ui.sidebar").refresh() end)
   end)
+end
+
+--- Stop every leaf service in reverse dependency order.
+--- Also stops any docker-compose processes that were started during start_all.
+function M.stop_all(opts)
+  opts = opts or {}
+  local projects = M.ordered(leaf_projects())
+  local stopped = {}
+  for _, proj in ipairs(projects) do
+    -- Stop docker compose first if it was started
+    local compose_files = {}
+    for _, fname in ipairs({ "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose2.yml", "docker-compose2.yaml" }) do
+      local path = proj.root .. "/" .. fname
+      if vim.fn.filereadable(path) == 1 then table.insert(compose_files, path) end
+    end
+    if #compose_files > 0 then
+      for _, cf in ipairs(compose_files) do
+        notify("stopping docker compose for " .. proj.name .. " using " .. vim.fn.fnamemodify(cf, ":t"))
+        vim.fn.jobstart({ "docker-compose", "-f", cf, "down" }, {
+          cwd = proj.root,
+        })
+      end
+    end
+    -- Stop the Spring Boot process
+    local be = backend_for(proj)
+    if be then
+      local proc = backend_mod.ProcessManager.get(nil, proj)
+      if proc and proc.status == "running" then
+        backend_mod.ProcessManager.stop(nil, proj)
+        notify("stopped " .. proj.name .. " (Spring Boot)")
+      else
+        notify(proj.name .. " was not running (Spring Boot)")
+      end
+    else
+      notify("no Spring Boot backend for " .. proj.name .. ", skipping")
+    end
+    stopped[#stopped + 1] = proj
+  end
+  notify("all services stopped (" .. #stopped .. " projects)")
+  pcall(function() require("spring-tools.ui.sidebar").refresh() end)
 end
 
 return M
