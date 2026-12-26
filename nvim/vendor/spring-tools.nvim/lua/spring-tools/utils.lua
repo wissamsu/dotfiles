@@ -271,14 +271,29 @@ end
 function M.find_files(dir, patterns)
   local files = {}
   local seen = {}
-  for _, pat in ipairs(patterns) do
-    local matches = vim.fn.globpath(dir, "**/" .. pat, false, true)
-    for _, f in ipairs(matches) do
-      if not seen[f] and vim.fn.isdirectory(f) == 0 and not is_excluded_path(f) then
-        seen[f] = true
-        files[#files + 1] = f
+  local function collect(base)
+    for _, pat in ipairs(patterns) do
+      local matches = vim.fn.globpath(base, "**/" .. pat, false, true)
+      for _, f in ipairs(matches) do
+        if not seen[f] and vim.fn.isdirectory(f) == 0 and not is_excluded_path(f) then
+          seen[f] = true
+          files[#files + 1] = f
+        end
       end
     end
+  end
+  -- Fast path: globbing the whole project tree walks target/, .git/,
+  -- node_modules/ etc. (thousands of files) even though exclusions are
+  -- applied afterwards -- ~700ms for a typical Maven tree, paid once per
+  -- scan_root caller. Standard Maven/Gradle layouts keep sources under
+  -- src/, so scope the glob there and only fall back to the full walk
+  -- when src/ yields nothing (non-standard layouts).
+  local src_dir = dir .. "/src"
+  if vim.fn.isdirectory(src_dir) == 1 then
+    collect(src_dir)
+  end
+  if #files == 0 then
+    collect(dir)
   end
   table.sort(files)
   return files

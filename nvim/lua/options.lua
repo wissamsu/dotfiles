@@ -1555,7 +1555,10 @@ local function load_deferred()
 					max_width = #line
 				end
 			end
-			local width = math.max(max_width + 2, 30)
+			-- The prompt is the window title; size for it too, otherwise long
+			-- prompts (entity names etc.) get clipped at the default width 30.
+			local prompt_width = vim.fn.strdisplaywidth(opts.prompt or "") + 4
+			local width = math.min(math.max(max_width + 2, 30, prompt_width), math.max(vim.o.columns - 4, 10))
 			local height = #lines
 
 			local buf = vim.api.nvim_create_buf(false, true)

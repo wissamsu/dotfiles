@@ -327,7 +327,7 @@ function M:on_activate(idx)
     return
   end
   if item.type == "migration_item" then
-    vim.cmd("edit " .. e.file)
+    sidebar.open_in_main(e.file, e.line)
     return
   end
   if item.type == "kafka_broker_item" then
