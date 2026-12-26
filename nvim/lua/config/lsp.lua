@@ -10,8 +10,9 @@ local by_ft = {
 	plsql = { "sql" },
 	toml = { "taplo" },
 	helm = { "helm" },
-	yaml = { "yaml", "java" },
-	yml = { "yaml", "java" },
+	yaml = { "yaml", "java", "camel" },
+	yml = { "yaml", "java", "camel" },
+	xml = { "camel" },
 	["yaml.docker-compose"] = { "yaml", "docker" },
 	["yaml.gitlab"] = { "yaml" },
 	["yaml.helm-values"] = { "yaml" },
@@ -41,9 +42,9 @@ local by_ft = {
 	config = { "autotools" },
 	kotlin = { "kotlin" },
 	python = { "python", "ruff" },
-	properties = { "java" },
+	properties = { "java", "camel" },
 	jproperties = { "java" },
-	java = { "java" },
+	java = { "java", "camel" },
 	c = { "clangd" },
 	cpp = { "clangd" },
 	objc = { "clangd" },
@@ -79,6 +80,7 @@ local servers_by_module = {
 	python = { "basedpyright" },
 	ruff = { "ruff" },
 	vue = { "vue_ls" },
+	camel = {}, -- self-enables from config.lsp.camel only in Camel projects
 	java = { "jdtls", "springls" },
 	clangd = { "clangd" },
 }
@@ -145,6 +147,7 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 
 local format_excluded_clients = {
+	apache_camel = true,
 	clangd = true,
 	jdtls = true,
 	lua_ls = true,
