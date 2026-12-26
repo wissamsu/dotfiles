@@ -85,6 +85,7 @@ end
 local function append_project_sections(items, group, indent)
   local suffix = ":" .. group.root
   if #group.migrations > 0 then append(items, "migrations" .. suffix, "Migrations", group.migrations, "migration_item", indent) end
+  items[#items + 1] = { type = "drift_check_item", entry = { root = group.root }, section_key = "migrations" .. suffix, _indent = indent }
   append_messaging(items, group.messaging, indent, suffix)
   append_redis(items, group.redis, indent, suffix)
 end
@@ -142,6 +143,7 @@ function M:load_items(force)
   local rdata = redis.scan_root(scan_dir(), force)
   M._total = #persistence.migrations + #mdata.topics + #mdata.websockets + redis_count(rdata)
   append(M.items, "migrations", "Migrations", persistence.migrations, "migration_item")
+  M.items[#M.items + 1] = { type = "drift_check_item", entry = { root = scan_dir() }, section_key = "migrations", _indent = 0 }
   append_messaging(M.items, mdata, 0, "")
   append_redis(M.items, rdata, 0, "")
 end
@@ -158,6 +160,18 @@ function M:render_item(item, selected)
     return { { pad .. "  " .. icon .. " " .. item.label, selected and "SpringToolsSelected" or "SpringToolsSectionHeader" } }
   end
   local e = item.entry
+  if item.type == "drift_check_item" then
+    local out = {
+      { pad .. "    " },
+      { "⚠ ", "SpringToolsConfigKey" },
+      { "Check schema drift", "SpringToolsBeanName" },
+      { "  (Enter: every entity vs its migration)", "SpringToolsDim" },
+    }
+    if selected then
+      for i, seg in ipairs(out) do out[i] = { seg[1], "SpringToolsSelected" } end
+    end
+    return { { segments = out } }
+  end
   local icons = require("spring-tools.ui.icons")
   local sel = selected and "SpringToolsSelected" or nil
   local function seg(text, h) return { text, sel or h or "" } end
@@ -308,6 +322,10 @@ function M:on_activate(idx)
     return
   end
   local e = item.entry
+  if item.type == "drift_check_item" then
+    require("spring-tools.schema_drift").pick(e and e.root or nil)
+    return
+  end
   if item.type == "migration_item" then
     vim.cmd("edit " .. e.file)
     return
