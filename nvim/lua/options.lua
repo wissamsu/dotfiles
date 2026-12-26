@@ -912,6 +912,57 @@ local function load_deferred()
 			end)
 		end
 	end
+	local java_fold_cache = {}
+	local function sync_java_fold_level(buf, lnum)
+		local tick = vim.api.nvim_buf_get_changedtick(buf)
+		local cached = java_fold_cache[buf]
+		if not cached or cached.tick ~= tick then
+			local levels = {}
+			local ok = pcall(function()
+				local parser = vim.treesitter.get_parser(buf)
+				local Range = require("vim.treesitter._range")
+				parser:parse()
+				local enter_counts, leave_counts = {}, {}
+				local line_count = vim.api.nvim_buf_line_count(buf)
+				parser:for_each_tree(function(tree, ltree)
+					local query = vim.treesitter.query.get(ltree:lang(), "folds")
+					if query then
+						for _, match, metadata in query:iter_matches(tree:root(), buf) do
+							for id, nodes in pairs(match) do
+								if query.captures[id] == "fold" then
+									local start, _, stop, stop_col =
+										Range.unpack4(vim.treesitter.get_range(nodes[1], buf, metadata[id]))
+									if #nodes > 1 then
+										local end_range = vim.treesitter.get_range(nodes[#nodes], buf, metadata[id])
+										_, _, stop, stop_col = Range.unpack4(end_range)
+									end
+									if stop_col == 0 then
+										stop = stop - 1
+									end
+									if stop - start + 1 > vim.wo.foldminlines then
+										enter_counts[start + 1] = (enter_counts[start + 1] or 0) + 1
+										leave_counts[stop + 1] = (leave_counts[stop + 1] or 0) + 1
+									end
+								end
+							end
+						end
+					end
+				end)
+				local nestmax = vim.wo.foldnestmax
+				local level = 0
+				for i = 1, line_count do
+					level = level - (leave_counts[i] or 0) + (enter_counts[i] or 0)
+					levels[i] = math.min(level, nestmax)
+				end
+			end)
+			if not ok then
+				levels = {}
+			end
+			cached = { tick = tick, levels = levels }
+			java_fold_cache[buf] = cached
+		end
+		return cached.levels[lnum] or 0
+	end
 
 	function _G.java_import_fold(lnum)
 		local line = vim.fn.getline(lnum)
@@ -932,7 +983,7 @@ local function load_deferred()
 			end
 			return 0
 		end
-		return vim.treesitter.foldexpr(lnum)
+		return sync_java_fold_level(vim.api.nvim_get_current_buf(), lnum)
 	end
 
 	vim.api.nvim_create_autocmd("FileType", {
@@ -1061,11 +1112,18 @@ local function load_deferred()
 					end
 					vim.cmd(("silent! %dfoldclose"):format(first))
 				else
+					pcall(function()
+						local parser = vim.treesitter.get_parser(buf)
+						if parser then
+							parser:parse()
+						end
+					end)
+					local prev = nil
 					for _, lnum in ipairs(lines) do
-						vim.fn.foldlevel(lnum)
-					end
-					for _, lnum in ipairs(lines) do
-						pcall(vim.cmd, ("silent! %dfoldclose"):format(lnum))
+						if prev == nil or lnum ~= prev + 1 then
+							pcall(vim.cmd, ("silent! %dfoldclose"):format(lnum))
+						end
+						prev = lnum
 					end
 				end
 				if was_insert then
@@ -1284,6 +1342,7 @@ local function load_deferred()
 			import_counts[a.buf], import_pending[a.buf] = nil, nil
 			import_generations[a.buf] = nil
 			import_attached[a.buf] = nil
+			java_fold_cache[a.buf] = nil
 		end,
 	})
 	--tabline
