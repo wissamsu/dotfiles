@@ -1972,6 +1972,14 @@ return {
 		end,
 		keys = {
 			{
+				"<leader>fg",
+				function()
+					require("fff").find_files()
+					vim.api.nvim_feedkeys("git:modified ", "t", false)
+				end,
+				desc = "Find git modified files",
+			},
+			{
 				"<leader>ff",
 				function()
 					require("fff").find_files()
