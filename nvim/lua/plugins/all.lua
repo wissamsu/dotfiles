@@ -2261,9 +2261,7 @@ return {
 			end
 
 			dap.listeners.after.event_initialized["dapui_config"] = function(session)
-				if not is_java(session) then
-					dapui.open()
-				end
+				dapui.open()
 			end
 
 			local close_dap_ui = function(session)
