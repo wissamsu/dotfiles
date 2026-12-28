@@ -363,6 +363,7 @@ vim.lsp.config("jdtls", {
 				parameterNames = {
 					enabled = "all",
 				},
+				parameterTypes = { enabled = true },
 			},
 			signatureHelp = {
 				enabled = true,
