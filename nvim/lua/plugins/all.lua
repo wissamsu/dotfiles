@@ -2252,6 +2252,7 @@ return {
 					},
 					{
 						elements = {
+							{ id = "repl", size = 0.35 },
 							{ id = "console", size = 1.0 },
 						},
 						size = 15,
