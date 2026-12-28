@@ -448,6 +448,8 @@ function M.input(opts, on_submit)
 		style = "minimal",
 		border = "rounded",
 	})
+	-- Match the editor background instead of the (grey) NormalFloat default.
+	vim.wo[win].winhighlight = "NormalFloat:Normal"
 	api.nvim_buf_set_extmark(prompt_buf, api.nvim_create_namespace("dap_expr_prompt"), 0, 0, {
 		priority = 200,
 		-- Keep the mark at column 0 when text is typed there, so the prompt
