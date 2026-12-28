@@ -243,8 +243,34 @@ local root_markers = {
 	"pom.xml",
 	"settings.gradle",
 	"settings.gradle.kts",
+	".classpath",
+	".project",
 	".git",
 }
+
+-- Plain (non-Maven/Gradle) Java projects have no root markers. Infer the
+-- root from the layout instead of falling back to cwd (which made jdtls
+-- import unrelated .java files under $HOME), mirrored in config/dap/java-dap.lua.
+local function plain_java_root(path)
+	local root = path:match("^(.*)/src/main/java/")
+	if root and root ~= "" then
+		return root
+	end
+	root = path:match("^(.*)/src/")
+	if root and root ~= "" then
+		return root
+	end
+	return vim.fs.dirname(path)
+end
+
+local function jdtls_root_dir(bufnr, on_dir)
+	local name = vim.api.nvim_buf_get_name(bufnr)
+	if name == "" or name:match("^%a[%w+%-%.]*://") then
+		return
+	end
+	local root = vim.fs.root(vim.fs.dirname(name), root_markers)
+	on_dir(root or plain_java_root(name))
+end
 
 local function jdtls_workspace(root_dir)
 	local project_name = vim.fs.basename(root_dir) .. "_" .. vim.fn.sha256(root_dir):sub(1, 8)
@@ -318,7 +344,7 @@ end
 vim.lsp.config("jdtls", {
 	cmd = start_jdtls,
 	filetypes = { "java" },
-	root_markers = root_markers,
+	root_dir = jdtls_root_dir,
 	capabilities = vim.lsp.protocol.make_client_capabilities(),
 	init_options = {
 		extendedClientCapabilities = {
@@ -685,16 +711,13 @@ vim.api.nvim_create_autocmd("BufWritePost", {
 })
 
 local function jdtls_for_buffer()
-	local root = vim.fs.root(0, {
-		"mvnw",
-		"pom.xml",
-		"gradlew",
-		"build.gradle",
-		"build.gradle.kts",
-		"settings.gradle",
-		"settings.gradle.kts",
-		".git",
-	})
+	local root = vim.fs.root(0, root_markers)
+	if not root then
+		local name = vim.api.nvim_buf_get_name(0)
+		if name ~= "" and not name:match("^%a[%w+%-%.]*://") then
+			root = plain_java_root(name)
+		end
+	end
 	local clients = vim.lsp.get_clients({ name = "jdtls" })
 	for _, client in ipairs(clients) do
 		if not root or client.config.root_dir == root then

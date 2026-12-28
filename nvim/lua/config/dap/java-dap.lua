@@ -19,29 +19,42 @@ local function execute(c, command, arguments)
 	return response.result
 end
 
+local root_markers = {
+	"mvnw",
+	"pom.xml",
+	"gradlew",
+	"build.gradle",
+	"build.gradle.kts",
+	"settings.gradle",
+	"settings.gradle.kts",
+	".classpath",
+	".project",
+	".git",
+}
+
+-- Plain (non-Maven/Gradle) projects: infer from layout, mirrored in
+-- config/lsp/java.lua (jdtls root_dir). Without this jdtls was rooted at
+-- cwd and resolveMainClass/classpath returned unrelated projects.
+local function plain_java_root(path)
+	local root = path:match("^(.*)/src/main/java/")
+	if root and root ~= "" then
+		return root
+	end
+	root = path:match("^(.*)/src/")
+	if root and root ~= "" then
+		return root
+	end
+	return vim.fs.dirname(path)
+end
+
 ---@param bufnr integer
 ---@return string?
 local function project_root(bufnr)
 	local name = vim.api.nvim_buf_get_name(bufnr)
-	local found = name ~= ""
-			and vim.fs.root(vim.fs.dirname(name), {
-				"mvnw",
-				"pom.xml",
-				"gradlew",
-				"build.gradle",
-				"build.gradle.kts",
-				".git",
-			})
-		or nil
-	return found
-		or vim.fs.root(0, {
-			"mvnw",
-			"pom.xml",
-			"gradlew",
-			"build.gradle",
-			"build.gradle.kts",
-			".git",
-		})
+	if name ~= "" and not name:match("^%a[%w+%-%.]*://") then
+		return vim.fs.root(vim.fs.dirname(name), root_markers) or plain_java_root(name)
+	end
+	return vim.fs.root(0, root_markers) or vim.fn.getcwd()
 end
 
 ---@param bufnr integer
@@ -100,7 +113,7 @@ local function resolve_main_class(c)
 		return nil, err
 	end
 	if #proposals == 0 then
-		return nil, "no main class found (is this a Spring Boot app?)"
+		return nil, "no main class found"
 	end
 	for _, p in ipairs(proposals) do
 		if not p.filePath or not p.filePath:find("/src/test/") then
@@ -172,6 +185,185 @@ function M.cleanup_terminal(session)
 	end
 end
 
+local function dap_step_filters()
+	return {
+		["javax.servlet."] = {},
+		["jakarta.servlet."] = {},
+		["org.apache.catalina."] = {},
+		["org.apache.coyote."] = {},
+		["org.springframework.boot."] = {},
+		["java.base/"] = {},
+		["jdk.internal.reflect."] = {},
+	}
+end
+
+---@param root string
+---@return boolean
+local function is_build_project(root)
+	for _, name in ipairs({
+		"pom.xml",
+		"mvnw",
+		"build.gradle",
+		"build.gradle.kts",
+		"settings.gradle",
+		"settings.gradle.kts",
+	}) do
+		if vim.fn.filereadable(root .. "/" .. name) == 1 then
+			return true
+		end
+	end
+	return false
+end
+
+---@param root string
+---@return string[] srcs, string[] libs, string? output
+local function parse_classpath(root)
+	local srcs, libs, output = {}, {}, nil
+	local f = io.open(root .. "/.classpath", "r")
+	if not f then
+		return srcs, libs, output
+	end
+	local text = f:read("*a") or ""
+	f:close()
+	for entry in text:gmatch("<classpathentry[^>]*/?>") do
+		local kind = entry:match('kind="([^"]+)"')
+		local path = entry:match('path="([^"]+)"')
+		if kind and path then
+			if kind == "src" then
+				table.insert(srcs, path)
+			elseif kind == "lib" then
+				table.insert(libs, path)
+			elseif kind == "output" then
+				output = path
+			end
+		end
+	end
+	return srcs, libs, output
+end
+
+---@param root string
+---@param path string
+---@return string
+local function absolutize(root, path)
+	if path:sub(1, 1) == "/" then
+		return path
+	end
+	return root .. "/" .. path
+end
+
+-- Plain (non-Maven/Gradle) projects: jdtls imports them with the package
+-- dir as source root, so packages mismatch and classes compile to error
+-- stubs. Compile with javac instead and launch through the same adapter.
+-- Returns nil, "fallback" to use the jdtls classpath path instead.
+---@param c vim.lsp.Client
+---@param root string
+---@param main { mainClass: string, projectName: string?, filePath: string? }
+---@return table? config, string? err
+local function plain_launch_config(c, root, main)
+	local javac = vim.fn.exepath("javac")
+	if javac == "" then
+		return nil, "fallback"
+	end
+
+	local cp_srcs, cp_libs, cp_output = parse_classpath(root)
+	local source_roots = {}
+	for _, s in ipairs(cp_srcs) do
+		local abs = absolutize(root, s)
+		if vim.fn.isdirectory(abs) == 1 then
+			table.insert(source_roots, abs)
+		end
+	end
+	if #source_roots == 0 then
+		for _, cand in ipairs({ root .. "/src/main/java", root .. "/src", root }) do
+			if vim.fn.globpath(cand, "**/*.java") ~= "" then
+				source_roots = { cand }
+				break
+			end
+		end
+	end
+	if #source_roots == 0 then
+		return nil, "fallback"
+	end
+
+	local sources = {}
+	for _, r in ipairs(source_roots) do
+		vim.list_extend(sources, vim.fn.globpath(r, "**/*.java", false, true))
+	end
+	if #sources == 0 then
+		return nil, "fallback"
+	end
+	for _, file in ipairs(sources) do
+		if vim.fn.fnamemodify(file, ":t") == "module-info.java" then
+			return nil, "fallback"
+		end
+	end
+
+	local out = cp_output and absolutize(root, cp_output) or (root .. "/bin")
+	vim.fn.mkdir(out, "p")
+
+	local cp = {}
+	for _, lib in ipairs(cp_libs) do
+		table.insert(cp, absolutize(root, lib))
+	end
+	for _, pat in ipairs({ root .. "/lib/*.jar", root .. "/libs/*.jar" }) do
+		vim.list_extend(cp, vim.fn.glob(pat, false, true))
+	end
+
+	-- -g: without a LocalVariableTable the adapter cannot evaluate
+	-- conditions/expressions over locals (i, total, ...) at breakpoints.
+	local args = { javac, "-g", "-encoding", "UTF-8", "-d", out }
+	if #cp > 0 then
+		table.insert(args, "-cp")
+		table.insert(args, table.concat(cp, ":"))
+	end
+	vim.list_extend(args, sources)
+	local compile_out = vim.fn.system(args)
+	if vim.v.shell_error ~= 0 then
+		return nil, "javac failed:\n" .. tostring(compile_out)
+	end
+
+	-- jdtls reports just "Main" for plain projects; the class compiled
+	-- under our javac output is the package-qualified name.
+	local main_class = main.mainClass
+	local simple = main_class:match("([^.]+)$") or main_class
+	if main.filePath then
+		local f = io.open(main.filePath, "r")
+		if f then
+			local head = f:read(4096) or ""
+			f:close()
+			local pkg = head:match("^%s*package%s+([%w%.]+)%s*;") or head:match("\n%s*package%s+([%w%.]+)%s*;")
+			if pkg and pkg ~= "" then
+				main_class = pkg .. "." .. simple
+			end
+		end
+	end
+
+	local config = {
+		type = "java",
+		name = main.mainClass,
+		request = "launch",
+		mainClass = main_class,
+		projectName = main.projectName,
+		modulePaths = {},
+		classPaths = vim.list_extend({ out }, cp),
+		cwd = root,
+		args = "",
+		console = "integratedTerminal",
+		encoding = "UTF-8",
+		stopOnEntry = false,
+		sourcePaths = source_roots,
+		stepFilters = dap_step_filters(),
+	}
+	local java_exec = execute(c, "vscode.java.resolveJavaExecutable", {
+		main.mainClass,
+		main.projectName,
+	})
+	if type(java_exec) == "string" and java_exec ~= "" then
+		config.javaExec = java_exec
+	end
+	return config
+end
+
 function M.launch()
 	local dap = require("dap")
 
@@ -183,7 +375,7 @@ function M.launch()
 	local bufnr = vim.api.nvim_get_current_buf()
 	local root = project_root(bufnr)
 	if not root then
-		vim.notify("Not inside a Maven/Gradle Java project", vim.log.levels.WARN)
+		vim.notify("Not inside a Java project", vim.log.levels.WARN)
 		return
 	end
 
@@ -203,58 +395,100 @@ function M.launch()
 		return
 	end
 
-	local classpaths, cp_err = execute(jdtls, "vscode.java.resolveClasspath", {
-		main.mainClass,
-		main.projectName,
-	})
-	if not classpaths then
-		vim.notify("Could not resolve the classpath: " .. tostring(cp_err), vim.log.levels.ERROR)
-		return
+	local config
+	if not is_build_project(root) then
+		local plain_config, plain_err = plain_launch_config(jdtls, root, main)
+		if plain_config then
+			config = plain_config
+		elseif plain_err and plain_err ~= "fallback" then
+			vim.notify(plain_err, vim.log.levels.ERROR)
+			return
+		end
 	end
 
-	local module_paths = classpaths[1] or {}
-	local class_paths = classpaths[2] or {}
-	if #class_paths == 0 and #module_paths == 0 then
-		vim.notify("Resolved an empty classpath -- is the project built/imported?", vim.log.levels.ERROR)
-		return
-	end
+	if not config then
+		-- Plain projects may not be built yet when launch is pressed: force a
+		-- build and retry the classpath a few times instead of giving up.
+		local function resolve_classpaths()
+			return execute(jdtls, "vscode.java.resolveClasspath", {
+				main.mainClass,
+				main.projectName,
+			})
+		end
+		local classpaths, cp_err = resolve_classpaths()
+		if not classpaths then
+			vim.notify("Could not resolve the classpath: " .. tostring(cp_err), vim.log.levels.ERROR)
+			return
+		end
 
-	local java_exec = execute(jdtls, "vscode.java.resolveJavaExecutable", {
-		main.mainClass,
-		main.projectName,
-	})
-	local port, port_err = execute(jdtls, "vscode.java.startDebugSession")
-	if type(port) ~= "number" then
-		vim.notify("Could not start the Java debug adapter: " .. tostring(port_err or "no port"), vim.log.levels.ERROR)
-		return
-	end
+		local module_paths = classpaths[1] or {}
+		local class_paths = classpaths[2] or {}
+		for _ = 1, 5 do
+			if #class_paths > 0 or #module_paths > 0 then
+				break
+			end
+			execute(jdtls, "vscode.java.buildWorkspace", { false })
+			vim.wait(1000, function()
+				return false
+			end, 250)
+			classpaths = resolve_classpaths()
+			if classpaths then
+				module_paths = classpaths[1] or {}
+				class_paths = classpaths[2] or {}
+			end
+		end
+		if #class_paths == 0 and #module_paths == 0 then
+			vim.notify("Resolved an empty classpath -- is the project built/imported?", vim.log.levels.ERROR)
+			return
+		end
 
-	local config = {
-		type = "java",
-		name = main.mainClass,
-		request = "launch",
-		mainClass = main.mainClass,
-		projectName = main.projectName,
-		modulePaths = module_paths,
-		classPaths = class_paths,
-		cwd = root,
-		args = "",
-		console = "integratedTerminal",
-		encoding = "UTF-8",
-		stopOnEntry = false,
-		sourcePaths = { root .. "/src/main/java" },
-		stepFilters = {
-			["javax.servlet."] = {},
-			["jakarta.servlet."] = {},
-			["org.apache.catalina."] = {},
-			["org.apache.coyote."] = {},
-			["org.springframework.boot."] = {},
-			["java.base/"] = {},
-			["jdk.internal.reflect."] = {},
-		},
-	}
-	if type(java_exec) == "string" and java_exec ~= "" then
-		config.javaExec = java_exec
+		-- Use mainClass exactly as jdtls reports it: for plain projects its
+		-- generated .classpath can make the package dir the source root, so
+		-- the compiled class really is just "Main" in bin/, not the FQN.
+		local main_class = main.mainClass
+
+		local source_paths = {}
+		for _, candidate in ipairs({ root .. "/src/main/java", root .. "/src", root }) do
+			if vim.fn.isdirectory(candidate) == 1 then
+				table.insert(source_paths, candidate)
+			end
+		end
+		if #source_paths == 0 then
+			source_paths = { root }
+		end
+
+		local java_exec = execute(jdtls, "vscode.java.resolveJavaExecutable", {
+			main.mainClass,
+			main.projectName,
+		})
+		local port, port_err = execute(jdtls, "vscode.java.startDebugSession")
+		if type(port) ~= "number" then
+			vim.notify(
+				"Could not start the Java debug adapter: " .. tostring(port_err or "no port"),
+				vim.log.levels.ERROR
+			)
+			return
+		end
+
+		config = {
+			type = "java",
+			name = main.mainClass,
+			request = "launch",
+			mainClass = main_class,
+			projectName = main.projectName,
+			modulePaths = module_paths,
+			classPaths = class_paths,
+			cwd = root,
+			args = "",
+			console = "integratedTerminal",
+			encoding = "UTF-8",
+			stopOnEntry = false,
+			sourcePaths = source_paths,
+			stepFilters = dap_step_filters(),
+		}
+		if type(java_exec) == "string" and java_exec ~= "" then
+			config.javaExec = java_exec
+		end
 	end
 
 	vim.notify(
