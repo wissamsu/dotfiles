@@ -404,7 +404,7 @@ vim.keymap.set("n", "<leader>dB", function()
 	end)
 end, { desc = "Conditional breakpoint" })
 
-vim.keymap.set("n", "<leader>dL", function()
+vim.keymap.set("n", "<leader>dl", function()
 	vim.ui.input({ prompt = "Log message: " }, function(msg)
 		if msg and msg ~= "" then
 			require("dap").set_breakpoint(nil, nil, msg)

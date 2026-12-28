@@ -2943,13 +2943,13 @@ return {
 	{
 		"axonde/delombok.nvim",
 		keys = {
-			{ "<leader>dl", desc = "Delombok File/Selection" },
+			{ "<leader>dL", desc = "Delombok File/Selection" },
 		},
 		opts = {
 			split = "vsplit",
 			keymaps = {
-				delombok_file = "<leader>dl",
-				delombok_range = "<leader>dl",
+				delombok_file = "<leader>dL",
+				delombok_range = "<leader>dL",
 			},
 		},
 	},
