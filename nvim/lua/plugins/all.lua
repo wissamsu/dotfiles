@@ -2329,8 +2329,6 @@ return {
 				end,
 			})
 
-			-- Green circles with a letter in them (both 1 cell, both in Iosevka):
-			-- ⓛ U+24DB circled small l, Ⓒ U+24B8 circled C.
 			vim.fn.sign_define("DapBreakpoint", { text = "●", texthl = "DiagnosticOk" })
 			vim.fn.sign_define("DapBreakpointCondition", { text = "Ⓒ", texthl = "DiagnosticOk" })
 			vim.fn.sign_define("DapBreakpointRejected", { text = "●", texthl = "DiagnosticWarn" })
@@ -2339,10 +2337,6 @@ return {
 			vim.fn.sign_define("DapLogPointRejected", { text = "ⓛ", texthl = "DiagnosticWarn" })
 			vim.fn.sign_define("DapStopped", { text = "➜", texthl = "DiagnosticError" })
 
-			-- nvim-dap replaces log/conditional signs with the shared
-			-- DapBreakpointRejected when a breakpoint is rejected, losing
-			-- the letter. Re-place the lettered sign (warn colour) after
-			-- those updates so ⓛ/Ⓒ stay when reached, warned, or errored.
 			do
 				local bps = require("dap.breakpoints")
 				if not bps._letter_signs_patched then
@@ -2364,7 +2358,13 @@ return {
 								end
 								local placed = vim.fn.sign_getplaced(bufnr, { group = "dap_breakpoints", lnum = lnum })
 								for _, sign in ipairs((placed[1] or {}).signs or {}) do
-									vim.fn.sign_place(sign.id, "dap_breakpoints", name, bufnr, { lnum = lnum, priority = 21 })
+									vim.fn.sign_place(
+										sign.id,
+										"dap_breakpoints",
+										name,
+										bufnr,
+										{ lnum = lnum, priority = 21 }
+									)
 								end
 								return
 							end
