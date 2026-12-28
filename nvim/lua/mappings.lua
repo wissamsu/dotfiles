@@ -403,3 +403,62 @@ end, { desc = "Conditional breakpoint" })
 vim.keymap.set("n", "<leader>dl", function()
 	require("dap_expr").logpoint()
 end, { desc = "Logpoint" })
+
+vim.keymap.set("n", "<leader>dx", function()
+	local dap = require("dap")
+	local bps_mod = require("dap.breakpoints")
+	local root = vim.fs.root(0, {
+		".git",
+		"pom.xml",
+		"build.gradle",
+		"build.gradle.kts",
+		"settings.gradle",
+		"settings.gradle.kts",
+		"package.json",
+		"pyproject.toml",
+		"Cargo.toml",
+		"go.mod",
+	}) or vim.fn.getcwd()
+	root = vim.fs.normalize(root)
+
+	local cleared = 0
+	local affected = {}
+	for bufnr, buf_bps in pairs(bps_mod.get()) do
+		local name = vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_get_name(bufnr) or ""
+		if name ~= "" and (name == root or name:sub(1, #root + 1) == root .. "/") then
+			for _, bp in ipairs(buf_bps) do
+				if bps_mod.remove(bufnr, bp.line) then
+					cleared = cleared + 1
+				end
+			end
+			affected[#affected + 1] = bufnr
+		end
+	end
+
+	if cleared == 0 then
+		vim.notify("No breakpoints in this project", vim.log.levels.INFO)
+		return
+	end
+
+	-- Push the removals to any running debug sessions.
+	local function broadcast(session, fn)
+		fn(session)
+		for _, child in pairs(session.children or {}) do
+			broadcast(child, fn)
+		end
+	end
+	for bufnr in ipairs(affected) do
+		local buf = affected[bufnr]
+		local remaining = bps_mod.get(buf)[buf] or {}
+		for _, session in pairs(dap.sessions()) do
+			broadcast(session, function(s)
+				s:set_breakpoints({ [buf] = remaining })
+			end)
+		end
+	end
+
+	vim.notify(
+		string.format("Cleared %d breakpoint(s) in %s", cleared, vim.fn.fnamemodify(root, ":t")),
+		vim.log.levels.INFO
+	)
+end, { desc = "Clear project breakpoints" })
