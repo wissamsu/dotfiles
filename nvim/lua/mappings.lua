@@ -397,17 +397,9 @@ end
 
 vim.keymap.set("n", "<leader>mc", clear_mc, { desc = "Clear multicursors" })
 vim.keymap.set("n", "<leader>dB", function()
-	vim.ui.input({ prompt = "Break when: " }, function(cond)
-		if cond and cond ~= "" then
-			require("dap").set_breakpoint(cond)
-		end
-	end)
+	require("dap_expr").conditional_breakpoint()
 end, { desc = "Conditional breakpoint" })
 
 vim.keymap.set("n", "<leader>dl", function()
-	vim.ui.input({ prompt = "Log message: " }, function(msg)
-		if msg and msg ~= "" then
-			require("dap").set_breakpoint(nil, nil, msg)
-		end
-	end)
+	require("dap_expr").logpoint()
 end, { desc = "Logpoint" })

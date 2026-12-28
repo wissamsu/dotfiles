@@ -1469,6 +1469,7 @@ return {
 					kotlin = { inherit_defaults = true, "deps" },
 					toml = { inherit_defaults = true, "deps" },
 					xml = { inherit_defaults = true, "deps" },
+					dap_expr = { "dap_expr" },
 				},
 				providers = {
 					deps = {
@@ -1524,6 +1525,11 @@ return {
 						},
 					},
 					dadbod = { name = "Dadbod", module = "vim_dadbod_completion.blink" },
+					dap_expr = {
+						name = "DAP expr",
+						module = "dap_expr",
+						score_offset = 10,
+					},
 					angular_tags = {
 						name = "Angular tags",
 						module = "angular_tags",
