@@ -331,8 +331,17 @@ vim.lsp.config("jdtls", {
 				downloadSources = false,
 			},
 			completion = {
+				favoriteStaticMembers = {
+					"org.junit.jupiter.api.Assertions.*",
+					"org.assertj.core.api.Assertions.*",
+					"org.mockito.Mockito.*",
+					"org.mockito.ArgumentMatchers.*",
+					"org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*",
+					"org.springframework.test.web.servlet.result.MockMvcResultMatchers.*",
+				},
 				filteredTypes = { "java.awt.*", "com.sun.*", "jdk.*", "sun.*" },
 			},
+			configuration = { updateBuildConfiguration = "automatic" },
 			maven = {
 				downloadSources = false,
 			},
