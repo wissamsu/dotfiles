@@ -2252,8 +2252,8 @@ return {
 					},
 					{
 						elements = {
-							{ id = "repl", size = 0.35 },
-							{ id = "console", size = 1.0 },
+							{ id = "repl", size = 0.25 },
+							{ id = "console", size = 0.75 },
 						},
 						size = 15,
 						position = "bottom",
@@ -2270,7 +2270,8 @@ return {
 			end
 
 			dap.listeners.after.event_initialized["dapui_config"] = function(session)
-				dapui.open()
+				pcall(dapui.close)
+				dapui.open({ reset = true })
 			end
 
 			local close_dap_ui = function(session)
@@ -2330,7 +2331,7 @@ return {
 
 			vim.fn.sign_define("DapBreakpoint", { text = "●", texthl = "DiagnosticOk" })
 			vim.fn.sign_define("DapBreakpointCondition", { text = "●", texthl = "DiagnosticOk" })
-			vim.fn.sign_define("DapBreakpointRejected", { text = "●", texthl = "DiagnosticError" })
+			vim.fn.sign_define("DapBreakpointRejected", { text = "●", texthl = "DiagnosticWarn" })
 			vim.fn.sign_define("DapLogPoint", { text = "●", texthl = "DiagnosticOk" })
 			vim.fn.sign_define("DapStopped", { text = "➜", texthl = "DiagnosticError" })
 		end,
