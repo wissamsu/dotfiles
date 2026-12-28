@@ -2329,11 +2329,68 @@ return {
 				end,
 			})
 
+			-- Green circles with a letter in them (both 1 cell, both in Iosevka):
+			-- ⓛ U+24DB circled small l, Ⓒ U+24B8 circled C.
 			vim.fn.sign_define("DapBreakpoint", { text = "●", texthl = "DiagnosticOk" })
-			vim.fn.sign_define("DapBreakpointCondition", { text = "●", texthl = "DiagnosticOk" })
+			vim.fn.sign_define("DapBreakpointCondition", { text = "Ⓒ", texthl = "DiagnosticOk" })
 			vim.fn.sign_define("DapBreakpointRejected", { text = "●", texthl = "DiagnosticWarn" })
-			vim.fn.sign_define("DapLogPoint", { text = "●", texthl = "DiagnosticOk" })
+			vim.fn.sign_define("DapBreakpointConditionRejected", { text = "Ⓒ", texthl = "DiagnosticWarn" })
+			vim.fn.sign_define("DapLogPoint", { text = "ⓛ", texthl = "DiagnosticOk" })
+			vim.fn.sign_define("DapLogPointRejected", { text = "ⓛ", texthl = "DiagnosticWarn" })
 			vim.fn.sign_define("DapStopped", { text = "➜", texthl = "DiagnosticError" })
+
+			-- nvim-dap replaces log/conditional signs with the shared
+			-- DapBreakpointRejected when a breakpoint is rejected, losing
+			-- the letter. Re-place the lettered sign (warn colour) after
+			-- those updates so ⓛ/Ⓒ stay when reached, warned, or errored.
+			do
+				local bps = require("dap.breakpoints")
+				if not bps._letter_signs_patched then
+					bps._letter_signs_patched = true
+					local function letter_sign_name(bp)
+						local rejected = bp.state and bp.state.verified == false
+						if bp.condition and bp.condition ~= "" then
+							return rejected and "DapBreakpointConditionRejected" or "DapBreakpointCondition"
+						elseif bp.logMessage and bp.logMessage ~= "" then
+							return rejected and "DapLogPointRejected" or "DapLogPoint"
+						end
+					end
+					local function fix_sign(bufnr, lnum)
+						for _, bp in ipairs(bps.get(bufnr)[bufnr] or {}) do
+							if bp.line == lnum then
+								local name = letter_sign_name(bp)
+								if not name then
+									return
+								end
+								local placed = vim.fn.sign_getplaced(bufnr, { group = "dap_breakpoints", lnum = lnum })
+								for _, sign in ipairs((placed[1] or {}).signs or {}) do
+									vim.fn.sign_place(sign.id, "dap_breakpoints", name, bufnr, { lnum = lnum, priority = 21 })
+								end
+								return
+							end
+						end
+					end
+					local orig_set_state = bps.set_state
+					bps.set_state = function(bufnr, state)
+						orig_set_state(bufnr, state)
+						pcall(fix_sign, bufnr, state.line)
+					end
+					local orig_update = bps.update
+					bps.update = function(breakpoint)
+						orig_update(breakpoint)
+						pcall(function()
+							for bufnr, list in pairs(bps.get()) do
+								for _, bp in ipairs(list) do
+									if bp.state and bp.state.id == breakpoint.id then
+										fix_sign(bufnr, bp.line)
+										return
+									end
+								end
+							end
+						end)
+					end
+				end
+			end
 		end,
 	},
 	{
