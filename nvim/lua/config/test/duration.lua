@@ -1,6 +1,5 @@
 local ns = vim.api.nvim_create_namespace("test_duration")
 
--- neotest-java reads each test's time from the JUnit report but drops it: keep it
 local JunitResult = require("neotest-java.model.junit_result")
 local result, merge = JunitResult.result, JunitResult.merge_results
 
@@ -14,7 +13,6 @@ JunitResult.result = function(self)
 	return out
 end
 
--- parameterized tests: add up all the runs
 JunitResult.merge_results = function(results, ...)
 	local out = merge(results, ...)
 	out.duration = 0
@@ -37,7 +35,6 @@ local function show(pos, res)
 		return
 	end
 
-	-- the position starts at @Test, so look for the line with the method name
 	local name = pos.name:match("^[%w_$]+")
 	local row = pos.range[1]
 	local lines = vim.api.nvim_buf_get_lines(buf, row, pos.range[3] + 1, false)
@@ -60,7 +57,6 @@ local function show(pos, res)
 	})
 end
 
--- neotest consumer
 return function(client)
 	client.listeners.results = function(adapter_id, results)
 		vim.schedule(function()
