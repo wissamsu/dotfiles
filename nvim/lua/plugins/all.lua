@@ -2968,6 +2968,18 @@ return {
 				group = vim.api.nvim_create_augroup("DadbodUiCloseQ", { clear = true }),
 				pattern = { "dbui", "dbout" },
 				callback = function(args)
+					vim.b[args.buf].minindentscope_disable = true
+					vim.b[args.buf].miniindentscope_config = {
+						draw = {
+							predicate = function()
+								return false
+							end,
+						},
+					}
+					pcall(function()
+						require("mini.indentscope").undraw()
+					end)
+					vim.api.nvim_buf_clear_namespace(args.buf, vim.api.nvim_create_namespace("MiniIndentscope"), 0, -1)
 					vim.keymap.set(
 						"n",
 						"q",
