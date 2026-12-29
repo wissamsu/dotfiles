@@ -3162,26 +3162,17 @@ return {
 				group = vim.api.nvim_create_augroup("DadbodUiAvailability", { clear = true }),
 				pattern = "dbui",
 				callback = function(args)
-					-- Drawer re-renders (expand/collapse/connect) rewrite
-					-- the buffer and wipe extmarks. Reapply cached marks
-					-- via on_lines + vim.schedule: the scheduled apply
-					-- runs right after the render finishes but before
-					-- the next redraw, so marks never visibly flicker.
-					-- Values only change when a probe result flips.
 					local buf = args.buf
-					local queued = false
 					vim.api.nvim_buf_attach(buf, false, {
 						on_lines = function()
-							if queued then
-								return
-							end
-							queued = true
-							vim.schedule(function()
-								queued = false
-								if avail_state.conns then
-									apply_avail_marks(buf, avail_state.conns)
+							if avail_state.conns then
+								local ok = pcall(apply_avail_marks, buf, avail_state.conns)
+								if not ok then
+									vim.schedule(function()
+										apply_avail_marks(buf, avail_state.conns)
+									end)
 								end
-							end)
+							end
 						end,
 					})
 					vim.schedule(avail_tick)
