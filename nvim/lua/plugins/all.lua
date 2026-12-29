@@ -2976,6 +2976,183 @@ return {
 					)
 				end,
 			})
+
+			local avail_ns = vim.api.nvim_create_namespace("DadbodUiAvailability")
+			local avail_state = { status = {}, inflight = {}, conns = nil, timer = nil }
+			local default_ports = {
+				postgres = 5432,
+				postgresql = 5432,
+				mysql = 3306,
+				mariadb = 3306,
+				mongodb = 27017,
+				redis = 6379,
+				rediss = 6379,
+				clickhouse = 9000,
+				oracle = 1521,
+				sqlserver = 1433,
+				presto = 8080,
+				impala = 21050,
+			}
+			local file_schemes = { sqlite = true, duckdb = true, osquery = true, jq = true }
+
+			local function parse_target(url)
+				local scheme = url:match("^([%w%+%-]+)://") or url:match("^([%w%+%-]+):")
+				if not scheme then
+					return { unknown = true }
+				end
+				scheme = scheme:lower()
+				if file_schemes[scheme] then
+					local path = url:match("^[%w%+%-]+://(.+)$") or url:match("^[%w%+%-]+:(.+)$")
+					if path then
+						path = path:gsub("[?#].*$", "")
+					end
+					return { file = path }
+				end
+				if scheme == "bigquery" or scheme == "snowflake" then
+					return { unknown = true }
+				end
+				local rest = url:match("^[%w%+%-]+://(.+)$")
+				if not rest then
+					return { unknown = true }
+				end
+				local authority = rest:match("^([^/]+)") or rest
+				local hostport = authority:match("^.*@(.+)$") or authority
+				local host, port = hostport:match("^(.+):(%d+)$")
+				host = host or hostport
+				host = host:gsub("^%[(.+)%]$", "%1")
+				port = tonumber(port) or default_ports[scheme]
+				if host == "" or not port then
+					return { unknown = true }
+				end
+				return { host = host, port = port }
+			end
+
+			local function drawer_db_lines(buf)
+				local out = {}
+				for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+					local first = line:sub(1, 3)
+					if first == "▸" or first == "▾" then
+						local rest = line:match("^%S+%s+%S+%s+(.+)$")
+						if rest then
+							local nm = rest:gsub("%s*%(.*%)$", ""):gsub("%s*[✓✕]$", "")
+							out[#out + 1] = { lnum = i - 1, name = nm }
+						end
+					end
+				end
+				return out
+			end
+
+			local function apply_avail_marks(buf, conns)
+				if not (vim.api.nvim_buf_is_valid(buf) and conns) then
+					return
+				end
+				local lines = drawer_db_lines(buf)
+				if #lines == 0 then
+					return
+				end
+				vim.api.nvim_buf_clear_namespace(buf, avail_ns, 0, -1)
+				for idx, conn in ipairs(conns) do
+					local entry = lines[idx]
+					if entry and (entry.name == conn.name or #lines == #conns) then
+						local st = avail_state.status[conn.url]
+						if st == true then
+							pcall(vim.api.nvim_buf_set_extmark, buf, avail_ns, entry.lnum, 0, {
+								virt_text = { { "✓", "DiagnosticOk" } },
+								virt_text_pos = "right_align",
+								priority = 100,
+							})
+						elseif st == false then
+							pcall(vim.api.nvim_buf_set_extmark, buf, avail_ns, entry.lnum, 0, {
+								virt_text = { { "✗", "DiagnosticError" } },
+								virt_text_pos = "right_align",
+								priority = 100,
+							})
+						end
+					end
+				end
+			end
+
+			local function drawer_bufs()
+				local bufs = {}
+				for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+					if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "dbui" then
+						bufs[#bufs + 1] = buf
+					end
+				end
+				return bufs
+			end
+
+			local function probe_all(conns)
+				for _, conn in ipairs(conns) do
+					local url = conn.url
+					if not avail_state.inflight[url] then
+						local target = parse_target(url)
+						if target.file then
+							avail_state.status[url] = target.file ~= nil and vim.uv.fs_stat(target.file) ~= nil
+						elseif target.host then
+							avail_state.inflight[url] = true
+							local client = vim.uv.new_tcp()
+							local timer = vim.uv.new_timer()
+							local done = false
+							local finish = vim.schedule_wrap(function(ok)
+								if done then
+									return
+								end
+								done = true
+								avail_state.inflight[url] = nil
+								pcall(function()
+									timer:stop()
+									timer:close()
+								end)
+								pcall(function()
+									client:close()
+								end)
+								avail_state.status[url] = ok
+								for _, b in ipairs(drawer_bufs()) do
+									apply_avail_marks(b, avail_state.conns)
+								end
+							end)
+							timer:start(2000, 0, function()
+								finish(false)
+							end)
+							local ok = pcall(function()
+								client:connect(target.host, target.port, function(err)
+									finish(err == nil)
+								end)
+							end)
+							if not ok then
+								finish(false)
+							end
+						end
+					end
+				end
+			end
+
+			local function avail_tick()
+				local bufs = drawer_bufs()
+				if #bufs == 0 then
+					return
+				end
+				local ok, conns = pcall(vim.fn["db_ui#connections_list"])
+				if not ok or type(conns) ~= "table" then
+					return
+				end
+				avail_state.conns = conns
+				for _, b in ipairs(bufs) do
+					apply_avail_marks(b, conns)
+				end
+				probe_all(conns)
+			end
+
+			avail_state.timer = vim.uv.new_timer()
+			avail_state.timer:start(500, 3000, vim.schedule_wrap(avail_tick))
+			vim.api.nvim_create_autocmd("FileType", {
+				group = vim.api.nvim_create_augroup("DadbodUiAvailability", { clear = true }),
+				pattern = "dbui",
+				callback = function()
+					vim.schedule(avail_tick)
+				end,
+			})
 		end,
 	},
 	{
