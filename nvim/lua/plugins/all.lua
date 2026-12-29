@@ -1468,8 +1468,10 @@ return {
 					toml = { inherit_defaults = true, "deps" },
 					xml = { inherit_defaults = true, "deps" },
 					dap_expr = { "dap_expr" },
+					java = { inherit_defaults = true, "jpql" },
 				},
 				providers = {
+					jpql = { name = "JPQL", module = "blink_jpql", score_offset = 100, async = true },
 					deps = {
 						name = "Dependencies",
 						module = "blink_deps",
@@ -1579,12 +1581,18 @@ return {
 					},
 					snippets = {
 						enabled = function()
+							if vim.bo.filetype == "java" and require("blink_jpql").query_node() then
+								return false
+							end
 							return not require("angular_tags").in_text_content()
 						end,
 					},
 					lsp = {
 						async = true,
 						transform_items = function(ctx, items)
+							if vim.bo.filetype == "java" and require("blink_jpql").query_node() then
+								return {}
+							end
 							local Snippet = vim.lsp.protocol.InsertTextFormat.Snippet
 							local PlainText = vim.lsp.protocol.InsertTextFormat.PlainText
 							if require("angular_tags").in_text_content() then

@@ -122,7 +122,9 @@ vim.lsp.config("springls", {
 		if is_compose_file(name) then
 			return
 		end
-		if not is_spring_config_file(name) then
+		local is_java = vim.bo[bufnr].filetype == "java"
+			and not vim.api.nvim_buf_get_name(bufnr):match("^%a[%w+%-%.]*://") -- skip jdt:// buffers
+		if not (is_java or is_spring_config_file(name)) then
 			return
 		end
 		local root = vim.fs.root(bufnr, spring_root_markers)
@@ -152,7 +154,7 @@ vim.lsp.config("springls", {
 			jar,
 		}, dispatchers)
 	end,
-	filetypes = { "properties", "jproperties", "yaml", "yml" },
+	filetypes = { "java", "properties", "jproperties", "yaml", "yml" },
 	get_language_id = function(_, filetype)
 		if filetype == "properties" or filetype == "jproperties" then
 			return "spring-boot-properties"
