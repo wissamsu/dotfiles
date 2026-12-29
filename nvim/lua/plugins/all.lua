@@ -2978,7 +2978,7 @@ return {
 			})
 
 			local avail_ns = vim.api.nvim_create_namespace("DadbodUiAvailability")
-			local avail_state = { status = {}, inflight = {}, conns = nil, timer = nil }
+			local avail_state = { status = {}, inflight = {}, conns = nil, timer = nil, changedtick = {} }
 			local default_ports = {
 				postgres = 5432,
 				postgresql = 5432,
@@ -3034,8 +3034,17 @@ return {
 					if first == "▸" or first == "▾" then
 						local rest = line:match("^%S+%s+%S+%s+(.+)$")
 						if rest then
-							local nm = rest:gsub("%s*%(.*%)$", ""):gsub("%s*[✓✕]$", "")
-							out[#out + 1] = { lnum = i - 1, name = nm }
+							-- dadbod-ui itself appends " ✓"/" ✕" after the
+							-- name once a real connect attempt happened
+							-- (conn/conn_error); keep that mark and don't
+							-- duplicate it with a probe mark
+							local stripped = rest:gsub("%s*%(.*%)$", "")
+							-- Lua patterns are byte-based: test the 4-byte
+							-- suffix (" " + 3-byte glyph) literally
+							local suffix = stripped:sub(-4)
+							local builtin = suffix == " ✓" or suffix == " ✕"
+							local nm = builtin and stripped:sub(1, -5) or stripped
+							out[#out + 1] = { lnum = i - 1, name = nm, builtin = builtin }
 						end
 					end
 				end
@@ -3053,18 +3062,21 @@ return {
 				vim.api.nvim_buf_clear_namespace(buf, avail_ns, 0, -1)
 				for idx, conn in ipairs(conns) do
 					local entry = lines[idx]
-					if entry and (entry.name == conn.name or #lines == #conns) then
+					if entry and not entry.builtin and (entry.name == conn.name or #lines == #conns) then
 						local st = avail_state.status[conn.url]
+						-- eol virt_text lands exactly where dadbod-ui's own
+						-- " ✓"/" ✕" suffix sits, so probe marks and the
+						-- built-in mark look identical (never both)
 						if st == true then
 							pcall(vim.api.nvim_buf_set_extmark, buf, avail_ns, entry.lnum, 0, {
-								virt_text = { { "✓", "DiagnosticOk" } },
-								virt_text_pos = "right_align",
+								virt_text = { { " ✓", "DiagnosticOk" } },
+								virt_text_pos = "eol",
 								priority = 100,
 							})
 						elseif st == false then
 							pcall(vim.api.nvim_buf_set_extmark, buf, avail_ns, entry.lnum, 0, {
-								virt_text = { { "✗", "DiagnosticError" } },
-								virt_text_pos = "right_align",
+								virt_text = { { " ✗", "DiagnosticError" } },
+								virt_text_pos = "eol",
 								priority = 100,
 							})
 						end
@@ -3149,7 +3161,29 @@ return {
 			vim.api.nvim_create_autocmd("FileType", {
 				group = vim.api.nvim_create_augroup("DadbodUiAvailability", { clear = true }),
 				pattern = "dbui",
-				callback = function()
+				callback = function(args)
+					-- Drawer re-renders (expand/collapse/connect) rewrite
+					-- the buffer and wipe extmarks. Reapply cached marks
+					-- via on_lines + vim.schedule: the scheduled apply
+					-- runs right after the render finishes but before
+					-- the next redraw, so marks never visibly flicker.
+					-- Values only change when a probe result flips.
+					local buf = args.buf
+					local queued = false
+					vim.api.nvim_buf_attach(buf, false, {
+						on_lines = function()
+							if queued then
+								return
+							end
+							queued = true
+							vim.schedule(function()
+								queued = false
+								if avail_state.conns then
+									apply_avail_marks(buf, avail_state.conns)
+								end
+							end)
+						end,
+					})
 					vim.schedule(avail_tick)
 				end,
 			})
