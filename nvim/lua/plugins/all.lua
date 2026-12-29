@@ -2626,6 +2626,7 @@ return {
 			end
 			require("neotest").setup({
 				adapters = adapters,
+				consumers = { duration = require("config.test.duration") },
 			})
 		end,
 	},
