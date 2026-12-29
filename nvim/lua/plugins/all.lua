@@ -2719,6 +2719,8 @@ return {
 			"lemminx",
 			"lua-language-server",
 			"neocmakelsp",
+			"nil",
+			"nixfmt",
 			"shellcheck",
 			"shfmt",
 			"stylua",

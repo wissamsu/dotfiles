@@ -394,6 +394,73 @@ vim.api.nvim_create_autocmd("BufWritePost", {
 	end,
 })
 
+local function nixfmt_command()
+	local exe = mason_bin_dir .. "nixfmt"
+	if vim.fn.executable(exe) == 1 then
+		return exe
+	end
+	local path = vim.fn.exepath("nixfmt")
+	return path ~= "" and path or nil
+end
+
+local nixfmt_pending = {}
+
+local function format_nix(bufnr)
+	if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+		return
+	end
+	if nixfmt_pending[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then
+		return
+	end
+	local cmd = nixfmt_command()
+	if not cmd then
+		return
+	end
+
+	nixfmt_pending[bufnr] = true
+	local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+	local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") .. "\n"
+
+	vim.system({ cmd, "-" }, { stdin = text, text = true }, vim.schedule_wrap(function(res)
+		nixfmt_pending[bufnr] = nil
+		if res.code ~= 0 or not res.stdout or res.stdout == "" then
+			return
+		end
+		if not vim.api.nvim_buf_is_valid(bufnr) then
+			return
+		end
+		if vim.api.nvim_buf_get_changedtick(bufnr) ~= tick then
+			return
+		end
+		if res.stdout == text then
+			return
+		end
+
+		local new_lines = vim.split(res.stdout:gsub("\n$", ""), "\n", { plain = true })
+		if vim.deep_equal(new_lines, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) then
+			return
+		end
+
+		vim.api.nvim_buf_call(bufnr, function()
+			local view = vim.fn.winsaveview()
+			vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, new_lines)
+			vim.fn.winrestview(view)
+			vim.cmd("silent noautocmd write")
+		end)
+	end))
+end
+
+vim.api.nvim_create_autocmd("BufWritePost", {
+	group = vim.api.nvim_create_augroup("NixFormatOnSave", { clear = true }),
+	pattern = "*.nix",
+	callback = function(args)
+		if not vim.b[args.buf]._save_had_changes then
+			return
+		end
+		format_nix(args.buf)
+	end,
+})
+
 vim.api.nvim_create_autocmd("FileType", {
 	group = vim.api.nvim_create_augroup("HtmlAngularIndent", { clear = true }),
 	pattern = "htmlangular",
