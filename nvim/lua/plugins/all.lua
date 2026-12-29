@@ -2924,6 +2924,59 @@ return {
 				require("dadbod_compose").setup()
 			end)
 		end,
+		config = function()
+			local function is_dbui_buf(buf)
+				local ft = vim.bo[buf].filetype
+				return ft == "dbui" or ft == "dbout" or vim.b[buf].dbui_db_key_name ~= nil
+			end
+			local function close_dbui()
+				local tab = vim.api.nvim_get_current_tabpage()
+				local wins = vim.api.nvim_tabpage_list_wins(tab)
+				local targets = {}
+				for _, win in ipairs(wins) do
+					local buf = vim.api.nvim_win_get_buf(win)
+					if is_dbui_buf(buf) then
+						targets[#targets + 1] = { win = win, buf = buf }
+					end
+				end
+				if #targets == 0 then
+					return
+				end
+				if #targets == #wins then
+					for _, t in ipairs(targets) do
+						if vim.bo[t.buf].filetype == "dbui" then
+							pcall(vim.api.nvim_buf_delete, t.buf, { force = true })
+						end
+					end
+					return
+				end
+				for _, t in ipairs(targets) do
+					if vim.api.nvim_win_is_valid(t.win) then
+						pcall(vim.api.nvim_win_close, t.win, true)
+					end
+				end
+				for _, t in ipairs(targets) do
+					if vim.api.nvim_buf_is_valid(t.buf) then
+						local name = vim.api.nvim_buf_get_name(t.buf)
+						if name == "" or vim.uv.fs_stat(name) == nil then
+							pcall(vim.api.nvim_buf_delete, t.buf, { force = true })
+						end
+					end
+				end
+			end
+			vim.api.nvim_create_autocmd("FileType", {
+				group = vim.api.nvim_create_augroup("DadbodUiCloseQ", { clear = true }),
+				pattern = { "dbui", "dbout" },
+				callback = function(args)
+					vim.keymap.set(
+						"n",
+						"q",
+						close_dbui,
+						{ buffer = args.buf, silent = true, nowait = true, desc = "Close DBUI" }
+					)
+				end,
+			})
+		end,
 	},
 	{
 		"christoomey/vim-tmux-navigator",

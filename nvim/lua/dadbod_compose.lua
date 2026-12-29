@@ -832,7 +832,52 @@ function M.connections_for(start)
 	return dir, file, M.build_connections(services, dir)
 end
 
-local state = { managed = {}, signature = nil, setup_done = false }
+local state = { managed = {}, signature = nil, setup_done = false, persisted = nil }
+
+-- Discovered compose connections are remembered permanently in
+-- compose_connections.json next to dadbod-ui's connections.json, so a
+-- database added from one project's compose file stays available when
+-- you switch directories or restart nvim. Refreshing a project replaces
+-- that project's remembered entries with its current compose definition;
+-- entries whose project directory no longer exists are pruned on load.
+-- Delete the file (or an entry in it) to forget a remembered database.
+local function persist_path()
+	local save_loc = vim.g.db_ui_save_location or "~/.local/share/db_ui"
+	return vim.fs.normalize(vim.fn.expand(save_loc)) .. "/compose_connections.json"
+end
+
+local function load_persisted()
+	if state.persisted then
+		return state.persisted
+	end
+	local entries = {}
+	local f = io.open(persist_path(), "r")
+	if f then
+		local content = f:read("*a")
+		f:close()
+		local ok, data = pcall(vim.json.decode, content or "")
+		if ok and type(data) == "table" then
+			for _, c in ipairs(data) do
+				if type(c) == "table" and c.name and c.url and c.dir and vim.fn.isdirectory(c.dir) == 1 then
+					entries[#entries + 1] = { name = c.name, url = c.url, dir = c.dir }
+				end
+			end
+		end
+	end
+	state.persisted = entries
+	return entries
+end
+
+local function save_persisted(entries)
+	state.persisted = entries
+	local path = persist_path()
+	vim.fn.mkdir(vim.fs.dirname(path), "p")
+	local f = io.open(path, "w")
+	if f then
+		f:write(vim.json.encode(entries))
+		f:close()
+	end
+end
 
 local function file_connection_names()
 	local save_loc = vim.g.db_ui_save_location or "~/.local/share/db_ui"
@@ -892,10 +937,59 @@ local function dbui_open()
 end
 
 function M.refresh(start)
-	local _, file, conns = M.connections_for(start)
+	local dir, _file, fresh = M.connections_for(start)
+	-- union of remembered connections and this directory's compose file;
+	-- entries remembered from this directory are superseded by `fresh`
+	-- (so compose edits/removals take effect), other projects' entries
+	-- are kept permanently
+	local union, by_url, by_name = {}, {}, {}
+	local function try_add(name, url, entry_dir)
+		if by_url[url] then
+			return
+		end
+		local final = name
+		if by_name[final] then
+			local suffix = entry_dir and vim.fs.basename(entry_dir) or "compose"
+			final = name .. "-" .. suffix
+			local n = 2
+			while by_name[final] do
+				final = string.format("%s-%s-%d", name, suffix, n)
+				n = n + 1
+			end
+		end
+		local e = { name = final, url = url, dir = entry_dir }
+		union[#union + 1] = e
+		by_url[url] = e
+		by_name[final] = e
+	end
+	for _, e in ipairs(load_persisted()) do
+		if not (dir and e.dir == dir) then
+			try_add(e.name, e.url, e.dir)
+		end
+	end
+	for _, c in ipairs(fresh) do
+		try_add(c.name, c.url, dir)
+	end
+
+	local stored = {}
+	for _, e in ipairs(union) do
+		stored[#stored + 1] = { name = e.name, url = e.url, dir = e.dir }
+	end
+	table.sort(stored, function(a, b)
+		if a.dir ~= b.dir then
+			return (a.dir or "") < (b.dir or "")
+		end
+		return a.name < b.name
+	end)
+	if signature(stored) ~= signature(load_persisted()) then
+		save_persisted(stored)
+	else
+		state.persisted = stored
+	end
+
 	local from_file = file_connection_names()
 	local kept = {}
-	for _, c in ipairs(conns) do
+	for _, c in ipairs(union) do
 		if not from_file[c.name] then
 			kept[#kept + 1] = c
 		end
