@@ -12,13 +12,11 @@ local js_ft = {
 }
 return {
 	{
-		-- Auto-close and rename paired JSX/HTML tags (<div> <-> </div>,respecting </>).
 		"windwp/nvim-ts-autotag",
 		ft = vim.list_extend(vim.deepcopy(js_ft), { "html", "htmlangular", "vue", "xml" }),
 		opts = {},
 	},
 	{
-		-- Split/join JSX props and elements. Key-lazy only.
 		"Wansmer/treesj",
 		keys = {
 			{
