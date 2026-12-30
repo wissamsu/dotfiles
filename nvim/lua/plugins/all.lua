@@ -2929,11 +2929,11 @@ return {
 		},
 		init = function()
 			vim.g.db_ui_use_nerd_fonts = 1
+		end,
+		config = function()
 			pcall(function()
 				require("dadbod_compose").setup()
 			end)
-		end,
-		config = function()
 			local function is_dbui_buf(buf)
 				local ft = vim.bo[buf].filetype
 				return ft == "dbui" or ft == "dbout" or vim.b[buf].dbui_db_key_name ~= nil

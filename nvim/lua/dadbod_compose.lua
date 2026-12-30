@@ -1029,14 +1029,9 @@ function M.setup()
 		return
 	end
 	state.setup_done = true
+	-- Only refreshes here (first DBUI open, via plugins/all.lua config)
+	-- and on demand via :DadbodComposeRefresh -- not at startup, not on :cd.
 	M.refresh(vim.uv.cwd())
-	local group = vim.api.nvim_create_augroup("DadbodCompose", { clear = true })
-	vim.api.nvim_create_autocmd("DirChanged", {
-		group = group,
-		callback = function()
-			M.refresh(vim.uv.cwd())
-		end,
-	})
 	vim.api.nvim_create_user_command("DadbodComposeRefresh", function()
 		local conns = M.refresh(vim.uv.cwd())
 		local names = vim.tbl_map(function(c)
