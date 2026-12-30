@@ -241,6 +241,176 @@ return {
 				once = true,
 				callback = setup_diff,
 			})
+			local blame_ns = vim.api.nvim_create_namespace("inline_blame")
+			local blame_enabled = true
+			local blame_cache = {} -- bufnr -> { tick = changedtick, lines = { [lnum] = info } }
+			local blame_gen = {} -- bufnr -> generation, drops stale results
+			local blame_timer = nil
+
+			local function blame_rel_time(ts)
+				local diff = os.time() - ts
+				if diff < 60 then
+					return "just now"
+				elseif diff < 3600 then
+					return math.floor(diff / 60) .. "m ago"
+				elseif diff < 86400 then
+					return math.floor(diff / 3600) .. "h ago"
+				elseif diff < 2592000 then
+					return math.floor(diff / 86400) .. "d ago"
+				elseif diff < 31536000 then
+					return math.floor(diff / 2592000) .. "mo ago"
+				end
+				return math.floor(diff / 31536000) .. "y ago"
+			end
+
+			local function draw_blame(buf)
+				if not vim.api.nvim_buf_is_valid(buf) then
+					return
+				end
+				vim.api.nvim_buf_clear_namespace(buf, blame_ns, 0, -1)
+				if not blame_enabled or vim.api.nvim_get_mode().mode ~= "n" then
+					return
+				end
+				local cached = blame_cache[buf]
+				local win = vim.fn.win_findbuf(buf)[1]
+				if not cached or not win then
+					return
+				end
+				local lnum = vim.api.nvim_win_get_cursor(win)[1]
+				local info = cached.lines[lnum]
+				if not info or not info.author then
+					return
+				end
+				if info.sha:match("^0000000") then
+					return -- uncommitted line: show nothing
+				end
+				local text = string.format(
+					"  %s  •  %s  •  %s  •  %s",
+					info.author,
+					blame_rel_time(info.time or os.time()),
+					info.sha,
+					info.summary or ""
+				)
+				vim.api.nvim_buf_set_extmark(buf, blame_ns, lnum - 1, 0, {
+					virt_text = { { text, "Comment" } },
+					virt_text_pos = "eol",
+					priority = 100,
+					hl_mode = "combine",
+				})
+			end
+
+			local function fetch_blame(buf, tick)
+				local name = vim.api.nvim_buf_get_name(buf)
+				local dir = vim.fs.dirname(name)
+				local gen = (blame_gen[buf] or 0) + 1
+				blame_gen[buf] = gen
+				vim.system(
+					{ "git", "-C", dir, "blame", "--line-porcelain", "--contents", name, "--", name },
+					{ text = true },
+					function(res)
+						vim.schedule(function()
+							if blame_gen[buf] ~= gen or not vim.api.nvim_buf_is_valid(buf) then
+								return
+							end
+							if res.code ~= 0 or not res.stdout then
+								blame_cache[buf] = nil
+								return
+							end
+							local lines, cur, final = {}, nil, nil
+							for line in res.stdout:gmatch("[^\n]+") do
+								local sha, fin = line:match("^([0-9a-f]+) %d+ (%d+)")
+								if sha then
+									cur, final = { sha = sha:sub(1, 7) }, tonumber(fin)
+								elseif cur then
+									if line:sub(1, 7) == "author " then
+										cur.author = line:sub(8)
+									elseif line:sub(1, 12) == "author-time " then
+										cur.time = tonumber(line:sub(13))
+									elseif line:sub(1, 8) == "summary " then
+										cur.summary = line:sub(9)
+									elseif line:sub(1, 1) == "\t" and final then
+										lines[final] = vim.deepcopy(cur)
+									end
+								end
+							end
+							blame_cache[buf] = { tick = tick, lines = lines }
+							draw_blame(buf)
+						end)
+					end
+				)
+			end
+
+			local function schedule_blame(buf)
+				if not vim.api.nvim_buf_is_valid(buf) then
+					return
+				end
+				-- Blame is Normal-mode-only: outside it, just clear and
+				-- never spawn git (also stops refetching on every edit
+				-- pause while typing; InsertLeave reschedules).
+				if vim.api.nvim_get_mode().mode ~= "n" then
+					vim.api.nvim_buf_clear_namespace(buf, blame_ns, 0, -1)
+					return
+				end
+				if
+					not blame_enabled
+					or vim.bo[buf].buftype ~= ""
+					or vim.api.nvim_buf_get_name(buf) == ""
+					or vim.api.nvim_buf_line_count(buf) > 5000
+				then
+					return
+				end
+				local tick = vim.api.nvim_buf_get_changedtick(buf)
+				local cached = blame_cache[buf]
+				if cached and cached.tick == tick then
+					draw_blame(buf)
+					return
+				end
+				if blame_timer then
+					blame_timer:stop()
+				end
+				blame_timer = vim.defer_fn(function()
+					if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_get_mode().mode == "n" then
+						fetch_blame(buf, vim.api.nvim_buf_get_changedtick(buf))
+					end
+				end, 250)
+			end
+
+			vim.api.nvim_create_autocmd({ "BufEnter", "CursorMoved", "BufWritePost", "TextChanged" }, {
+				callback = function(args)
+					schedule_blame(args.buf)
+				end,
+			})
+			vim.api.nvim_create_autocmd("InsertEnter", {
+				callback = function(args)
+					vim.api.nvim_buf_clear_namespace(args.buf, blame_ns, 0, -1)
+				end,
+			})
+			vim.api.nvim_create_autocmd("InsertLeave", {
+				callback = function(args)
+					schedule_blame(args.buf)
+				end,
+			})
+			vim.api.nvim_create_autocmd("BufWipeout", {
+				callback = function(args)
+					blame_cache[args.buf] = nil
+					blame_gen[args.buf] = nil
+				end,
+			})
+			vim.keymap.set("n", "<leader>gb", function()
+				blame_enabled = not blame_enabled
+				blame_gen = {}
+				for buf in pairs(blame_cache) do
+					if vim.api.nvim_buf_is_valid(buf) then
+						vim.api.nvim_buf_clear_namespace(buf, blame_ns, 0, -1)
+					end
+				end
+				blame_cache = {}
+				if blame_enabled then
+					schedule_blame(vim.api.nvim_get_current_buf())
+				end
+				vim.notify("Inline blame " .. (blame_enabled and "on" or "off"))
+			end, { desc = "Toggle inline blame" })
+
 			local function setup_files()
 				local kind_icons = {
 					class = { glyph = "\u{f1b2}", hl = "JavaKindClass" },
