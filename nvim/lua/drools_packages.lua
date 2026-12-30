@@ -25,69 +25,97 @@ local function project_root(bufnr)
 	return vim.fs.root(bufnr, { "pom.xml", "kmodule.xml", ".git" }) or dir
 end
 
-local function collect(root)
-	local pkgs = {}
-	for _, p in ipairs(SEED) do
-		pkgs[p] = true
+local SEED_SORTED = {}
+for _, p in ipairs(SEED) do
+	SEED_SORTED[#SEED_SORTED + 1] = p
+end
+table.sort(SEED_SORTED)
+
+local inflight = {}
+
+-- Background refresh: single rg pass, result replaces cache[root] when done.
+-- Callers never wait for this (stale-while-revalidate in packages_for).
+local function refresh_async(root)
+	if inflight[root] then
+		return
 	end
-	local function scan(pattern, is_import)
-		local lines
-		if vim.fn.executable("rg") == 1 then
-			lines = vim.fn.systemlist({
-				"rg",
-				"--no-filename",
-				"-g",
-				"*.java",
-				"-g",
-				"*.drl",
-				"-g",
-				"!target/**",
-				"-g",
-				"!node_modules/**",
-				pattern,
-				root,
-			})
-		else
-			lines = {}
+	inflight[root] = true
+	if vim.fn.executable("rg") == 0 then
+		inflight[root] = nil
+		cache[root] = { at = uv.now(), packages = SEED_SORTED }
+		return
+	end
+	vim.system({
+		"rg",
+		"--no-filename",
+		"-g",
+		"*.java",
+		"-g",
+		"*.drl",
+		"-g",
+		"!target/**",
+		"-g",
+		"!node_modules/**",
+		"^\\s*(package|import)\\s+",
+		root,
+	}, { text = true }, vim.schedule_wrap(function(res)
+		inflight[root] = nil
+		local pkgs = {}
+		for _, p in ipairs(SEED) do
+			pkgs[p] = true
 		end
-		for _, line in ipairs(lines) do
-			local name = line:match("^%s*package%s+([%w_%.]+)%s*;")
-				or line:match("^%s*import%s+(?:static%s+)?([%w_%.%*]+)%s*;")
-			if name then
-				if is_import then
-					if name:sub(-2) == ".*" then
-						pkgs[name:sub(1, -3)] = true
+		for line in (res.stdout or ""):gmatch("[^\n]+") do
+			local pkg_decl = line:match("^%s*package%s+([%w_%.]+)%s*;")
+			if pkg_decl then
+				pkgs[pkg_decl] = true
+			else
+				local imp = line:match("^%s*import%s+(?:static%s+)?([%w_%.%*]+)%s*;")
+				if imp then
+					if imp:sub(-2) == ".*" then
+						pkgs[imp:sub(1, -3)] = true
 					else
-						local pkg = name:match("^(.+)%.[^.]+$")
-						if pkg then
-							pkgs[pkg] = true
+						local parent = imp:match("^(.+)%.[^.]+$")
+						if parent then
+							pkgs[parent] = true
 						end
 					end
-				else
-					pkgs[name] = true
 				end
 			end
 		end
-	end
-	scan("^\\s*package\\s+", false)
-	scan("^\\s*import\\s+", true)
-	local out = {}
-	for p in pairs(pkgs) do
-		out[#out + 1] = p
-	end
-	table.sort(out)
-	return out
+		local out = {}
+		for p in pairs(pkgs) do
+			out[#out + 1] = p
+		end
+		table.sort(out)
+		cache[root] = { at = uv.now(), packages = out }
+	end))
 end
 
 local function packages_for(bufnr)
 	local root = project_root(bufnr)
 	local entry = cache[root]
-	if not entry or uv.now() - entry.at > TTL_MS then
-		entry = { at = uv.now(), packages = collect(root) }
-		cache[root] = entry
+	if not entry then
+		-- No cache yet: serve seeds instantly, fill cache in background.
+		cache[root] = { at = 0, packages = SEED_SORTED }
+		refresh_async(root)
+		return SEED_SORTED
+	end
+	if uv.now() - entry.at > TTL_MS then
+		-- Stale: serve now, refresh in background for the next request.
+		refresh_async(root)
 	end
 	return entry.packages
 end
+
+-- Warm the cache when a drools buffer opens, so completion usually
+-- hits a fresh entry without waiting.
+vim.api.nvim_create_autocmd("FileType", {
+	group = vim.api.nvim_create_augroup("DroolsPackagesWarm", { clear = true }),
+	pattern = "drools",
+	callback = function(args)
+		packages_for(args.buf)
+	end,
+})
 
 local function package_token_start(bufnr, row, col)
 	local line = api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ""

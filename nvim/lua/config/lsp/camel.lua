@@ -182,21 +182,29 @@ local function enable_server()
 end
 
 local function verify_sha256(path, cb)
-	local value
+	local function done(out)
+		local value = (out or ""):match("^(%x+)")
+		if not value then
+			cb(true) -- no checksum tool/output; accept the download
+		elseif value:lower() == JAR_SHA256 then
+			cb(true)
+		else
+			cb(false, "sha256 mismatch: got " .. value)
+		end
+	end
+	local cmd
 	if vim.fn.executable("sha256sum") == 1 then
-		local out = vim.fn.system({ "sha256sum", path })
-		value = out:match("^(%x+)")
+		cmd = { "sha256sum", path }
 	elseif vim.fn.executable("shasum") == 1 then
-		local out = vim.fn.system({ "shasum", "-a", "256", path })
-		value = out:match("^(%x+)")
+		cmd = { "shasum", "-a", "256", path }
 	end
-	if not value then
-		cb(true) -- no checksum tool available; accept the download
-	elseif value:lower() == JAR_SHA256 then
+	if not cmd then
 		cb(true)
-	else
-		cb(false, "sha256 mismatch: got " .. value)
+		return
 	end
+	vim.system(cmd, { text = true }, vim.schedule_wrap(function(res)
+		done(res.stdout)
+	end))
 end
 
 local function ensure_jar(on_ready)
