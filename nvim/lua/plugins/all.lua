@@ -2373,6 +2373,7 @@ return {
 		cmd = { "DapContinue", "DapToggleBreakpoint" },
 		dependencies = {
 			"docker/nvim-dap-docker",
+			"mfussenegger/nvim-dap-python",
 			"rcarriga/nvim-dap-ui",
 			"nvim-neotest/nvim-nio",
 			"theHamsta/nvim-dap-virtual-text",
@@ -2467,6 +2468,35 @@ return {
 			if okd then
 				dd.setup()
 			end
+			local mason = vim.fn.stdpath("data") .. "/mason"
+
+			-- Python
+			require("dap-python").setup(mason .. "/packages/debugpy/venv/bin/python")
+
+			-- Bash
+			local bashdb = mason .. "/packages/bash-debug-adapter/extension/bashdb_dir"
+			dap.adapters.bashdb = {
+				type = "executable",
+				command = mason .. "/bin/bash-debug-adapter",
+			}
+			dap.configurations.sh = {
+				{
+					type = "bashdb",
+					request = "launch",
+					name = "Launch script",
+					program = "${file}",
+					cwd = "${fileDirname}",
+					pathBashdb = bashdb .. "/bashdb",
+					pathBashdbLib = bashdb,
+					pathBash = "bash",
+					pathCat = "cat",
+					pathMkfifo = "mkfifo",
+					pathPkill = "pkill",
+					args = {},
+					env = {},
+					terminalKind = "integrated",
+				},
+			}
 
 			dap.set_log_level("WARN")
 
@@ -2933,6 +2963,8 @@ return {
 			"groovy-language-server",
 			"gh-actions-language-server",
 			"graphql-language-service-cli",
+			"bash-debug-adapter",
+			"debugpy",
 			"angular-language-server",
 			"html-lsp",
 			"actionlint",
