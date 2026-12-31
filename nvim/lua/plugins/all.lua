@@ -381,6 +381,24 @@ return {
 					end,
 				},
 			})
+			local pick_paste = vim.paste
+			local chunks = {}
+			vim.paste = function(lines, phase)
+				if phase == -1 or not pick.is_picker_active() then
+					return pick_paste(lines, phase)
+				end
+				if phase == 1 then
+					chunks = {}
+				end
+				table.insert(chunks, table.concat(lines, "\n"))
+				if phase == 3 then
+					local text = table.concat(chunks)
+					chunks = {}
+					pick_paste(vim.split(text, "\n"), -1)
+				end
+				return true
+			end
+
 			require("mini.extra").setup()
 			-- mini.diff: deferred until first BufEnter after startup.
 			-- CursorMoved is a fallback for the initial buffer, whose
