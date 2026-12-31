@@ -1160,14 +1160,6 @@ return {
 		},
 	},
 	{
-		"emrearmagan/dockyard.nvim",
-		cmd = { "Dockyard", "DockyardFloat" },
-		lazy = true,
-		config = function()
-			require("dockyard").setup({})
-		end,
-	},
-	{
 		"NickvanDyke/opencode.nvim",
 		keys = {
 			{
@@ -2380,6 +2372,7 @@ return {
 		"mfussenegger/nvim-dap",
 		cmd = { "DapContinue", "DapToggleBreakpoint" },
 		dependencies = {
+			"docker/nvim-dap-docker",
 			"rcarriga/nvim-dap-ui",
 			"nvim-neotest/nvim-nio",
 			"theHamsta/nvim-dap-virtual-text",
@@ -2470,6 +2463,10 @@ return {
 			if okj then
 				pcall(jsd.setup)
 			end
+			local okd, dd = pcall(require, "dap-docker")
+			if okd then
+				dd.setup()
+			end
 
 			dap.set_log_level("WARN")
 
@@ -2504,6 +2501,11 @@ return {
 						size = 15,
 						position = "bottom",
 					},
+					{
+						elements = { { id = "repl", size = 1 } },
+						size = 15,
+						position = "bottom",
+					},
 				},
 				controls = {
 					enabled = true,
@@ -2517,7 +2519,9 @@ return {
 
 			dap.listeners.after.event_initialized["dapui_config"] = function(session)
 				pcall(dapui.close)
-				dapui.open({ reset = true })
+				local bottom = session.config.type == "dockerfile" and 3 or 2
+				dapui.open({ layout = bottom, reset = true })
+				dapui.open({ layout = 1, reset = true })
 			end
 
 			local close_dap_ui = function(session)
