@@ -123,6 +123,7 @@ return {
 		dependencies = {
 			"nvim-lua/plenary.nvim",
 			"nvim-telescope/telescope.nvim",
+			"nvim-tree/nvim-web-devicons",
 		},
 	},
 	{
@@ -219,14 +220,6 @@ return {
 				group = vim.api.nvim_create_augroup("MiniCustomHl", { clear = true }),
 				callback = set_hl,
 			})
-
-			require("mini.icons").setup({
-				extension = {
-					properties = { glyph = "\u{f013}", hl = "MiniIconsGrey" },
-					graphqls = { glyph = "\u{e662}", hl = "MiniIconsPurple" },
-				},
-			})
-			require("mini.icons").mock_nvim_web_devicons()
 
 			-- mini.map: deferred until first <C-w>l that would open it.
 			-- setup() registers the search/diagnostic/diff integrations and
@@ -961,6 +954,16 @@ return {
 				},
 			})
 		end,
+	},
+	{
+		"nvim-tree/nvim-web-devicons",
+		lazy = true,
+		opts = {
+			override_by_extension = {
+				properties = { icon = "\u{f013}", color = "#6d8086", name = "Properties" },
+				graphqls = { icon = "\u{e662}", color = "#e535ab", name = "GraphQLSchema" },
+			},
+		},
 	},
 	{
 		"rest-nvim/rest.nvim",
