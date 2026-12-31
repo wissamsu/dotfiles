@@ -123,7 +123,6 @@ return {
 		dependencies = {
 			"nvim-lua/plenary.nvim",
 			"nvim-telescope/telescope.nvim",
-			"nvim-tree/nvim-web-devicons",
 		},
 	},
 	{
@@ -189,18 +188,18 @@ return {
 				vim.api.nvim_set_hl(0, "MiniFilesBorderFocused", { fg = "#ffcc66", bg = normal.bg })
 
 				local float = vim.api.nvim_get_hl(0, { name = "NormalFloat", link = false })
-				local float_bg = float.bg and string.format("#%06x", float.bg) or nil
-				vim.api.nvim_set_hl(0, "MiniPickNormal", { fg = float.fg, bg = float_bg })
-				vim.api.nvim_set_hl(0, "MiniPickBorder", { fg = "#89b4fa", bg = float_bg })
-				vim.api.nvim_set_hl(0, "MiniPickBorderBusy", { fg = "#ffcc66", bg = float_bg })
-				vim.api.nvim_set_hl(0, "MiniPickBorderText", { fg = "#ffcc66", bg = float_bg, bold = true })
-				vim.api.nvim_set_hl(0, "MiniPickPrompt", { fg = "#ffffff", bg = float_bg, bold = true })
-				vim.api.nvim_set_hl(0, "MiniPickPromptPrefix", { fg = "#89b4fa", bg = float_bg, bold = true })
-				vim.api.nvim_set_hl(0, "MiniPickPromptCaret", { fg = "#ffcc66", bg = float_bg, bold = true })
+				local pick_bg = normal.bg
+				vim.api.nvim_set_hl(0, "MiniPickNormal", { fg = float.fg, bg = pick_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorder", { fg = "#89b4fa", bg = pick_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorderBusy", { fg = "#ffcc66", bg = pick_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorderText", { fg = "#ffcc66", bg = pick_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPrompt", { fg = "#ffffff", bg = pick_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPromptPrefix", { fg = "#89b4fa", bg = pick_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPromptCaret", { fg = "#ffcc66", bg = pick_bg, bold = true })
 				vim.api.nvim_set_hl(0, "MiniPickMatchCurrent", { bg = "#2f4a73", bold = true })
 				vim.api.nvim_set_hl(0, "MiniPickMatchMarked", { bg = "#7c5c1e", bold = true })
 				vim.api.nvim_set_hl(0, "MiniPickMatchRanges", { fg = "#ffcc66", bold = true, underline = true })
-				vim.api.nvim_set_hl(0, "MiniPickHeader", { fg = "#ffcc66", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickHeader", { fg = "#ffcc66", bg = pick_bg, bold = true })
 				vim.api.nvim_set_hl(0, "MiniPickPreviewLine", { bg = "#3a3a3a" })
 				vim.api.nvim_set_hl(0, "MiniPickPreviewRegion", { fg = "#ffe9a8", bg = "#7a5c00", bold = true })
 				vim.api.nvim_set_hl(0, "MiniPickIconDirectory", { link = "Directory" })
@@ -220,6 +219,14 @@ return {
 				group = vim.api.nvim_create_augroup("MiniCustomHl", { clear = true }),
 				callback = set_hl,
 			})
+
+			require("mini.icons").setup({
+				extension = {
+					properties = { glyph = "\u{f013}", hl = "MiniIconsGrey" },
+					graphqls = { glyph = "\u{e662}", hl = "MiniIconsPurple" },
+				},
+			})
+			require("mini.icons").mock_nvim_web_devicons()
 
 			-- mini.map: deferred until first <C-w>l that would open it.
 			-- setup() registers the search/diagnostic/diff integrations and
@@ -278,6 +285,9 @@ return {
 					delay = 20,
 					animation = require("mini.indentscope").gen_animation.none(),
 				},
+			})
+			require("mini.jump2d").setup({
+				mappings = { start_jumping = "s" },
 			})
 			local pick = require("mini.pick")
 			local pick_path_ns = vim.api.nvim_create_namespace("MiniPickPathParts")
@@ -954,16 +964,6 @@ return {
 				},
 			})
 		end,
-	},
-	{
-		"nvim-tree/nvim-web-devicons",
-		lazy = true,
-		opts = {
-			override_by_extension = {
-				properties = { icon = "\u{f013}", color = "#6d8086", name = "Properties" },
-				graphqls = { icon = "\u{e662}", color = "#e535ab", name = "GraphQLSchema" },
-			},
-		},
 	},
 	{
 		"rest-nvim/rest.nvim",
@@ -2233,20 +2233,6 @@ return {
 			},
 		},
 		cmd = { "CsvViewEnable", "CsvViewDisable", "CsvViewToggle" },
-	},
-	{
-		"folke/flash.nvim",
-		opts = {},
-		keys = {
-			{
-				"s",
-				mode = { "n", "x", "o" },
-				function()
-					require("flash").jump()
-				end,
-				desc = "Flash",
-			},
-		},
 	},
 	{
 		"kdheepak/lazygit.nvim",
