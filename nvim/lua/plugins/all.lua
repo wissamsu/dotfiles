@@ -286,9 +286,6 @@ return {
 					animation = require("mini.indentscope").gen_animation.none(),
 				},
 			})
-			require("mini.jump2d").setup({
-				mappings = { start_jumping = "s" },
-			})
 			local pick = require("mini.pick")
 			local pick_path_ns = vim.api.nvim_create_namespace("MiniPickPathParts")
 			local pick_show = function(buf_id, items, query)
@@ -2233,6 +2230,20 @@ return {
 			},
 		},
 		cmd = { "CsvViewEnable", "CsvViewDisable", "CsvViewToggle" },
+	},
+	{
+		"folke/flash.nvim",
+		opts = {},
+		keys = {
+			{
+				"s",
+				mode = { "n", "x", "o" },
+				function()
+					require("flash").jump()
+				end,
+				desc = "Flash",
+			},
+		},
 	},
 	{
 		"kdheepak/lazygit.nvim",
