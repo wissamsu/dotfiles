@@ -1134,6 +1134,20 @@ return {
 				width = 0.9,
 				height = 0.9,
 			})
+			local group = vim.api.nvim_create_augroup("LazydockerBackground", { clear = true })
+			vim.api.nvim_create_autocmd("TermOpen", {
+				group = group,
+				callback = function(args)
+					if not vim.api.nvim_buf_get_name(args.buf):find("lazydocker", 1, true) then
+						return
+					end
+					vim.schedule(function()
+						for _, win in ipairs(vim.fn.win_findbuf(args.buf)) do
+							vim.wo[win].winhighlight = "NormalFloat:Normal,FloatBorder:Normal"
+						end
+					end)
+				end,
+			})
 		end,
 		keys = {
 			{
