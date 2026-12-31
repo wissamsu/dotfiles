@@ -129,6 +129,50 @@ return {
 	{
 		"nvim-mini/mini.nvim",
 		event = "VeryLazy",
+		keys = {
+			{
+				"<leader>fg",
+				function()
+					require("mini.extra").pickers.git_files({ scope = "modified" })
+				end,
+				desc = "Find git modified files",
+			},
+			{
+				"<leader>ff",
+				function()
+					require("mini.pick").builtin.files(nil, { source = { name = "Find Files" } })
+				end,
+				desc = "Open file picker",
+			},
+			{
+				"<leader>fw",
+				function()
+					require("mini.pick").builtin.grep_live({ method = "plain" })
+				end,
+				desc = "Live fuzzy grep word",
+			},
+			{
+				"<leader>fe",
+				function()
+					local files = vim.fn.systemlist({
+						"rg",
+						"--files",
+						"--hidden",
+						"--no-ignore",
+						"-g",
+						".env*",
+						"-g",
+						"!{.git,node_modules}",
+					})
+					vim.ui.select(files, { prompt = "Env files" }, function(f)
+						if f then
+							vim.cmd("edit " .. vim.fn.fnameescape(f))
+						end
+					end)
+				end,
+				desc = "Find .env files",
+			},
+		},
 		config = function()
 			local set_hl = function()
 				vim.api.nvim_set_hl(0, "MiniIndentscopeSymbol", { fg = "#ffcc66" })
@@ -144,6 +188,26 @@ return {
 				vim.api.nvim_set_hl(0, "MiniFilesBorder", { fg = "#89b4fa", bg = normal.bg })
 				vim.api.nvim_set_hl(0, "MiniFilesBorderFocused", { fg = "#ffcc66", bg = normal.bg })
 
+				local float = vim.api.nvim_get_hl(0, { name = "NormalFloat", link = false })
+				local float_bg = float.bg and string.format("#%06x", float.bg) or nil
+				vim.api.nvim_set_hl(0, "MiniPickNormal", { fg = float.fg, bg = float_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorder", { fg = "#89b4fa", bg = float_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorderBusy", { fg = "#ffcc66", bg = float_bg })
+				vim.api.nvim_set_hl(0, "MiniPickBorderText", { fg = "#ffcc66", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPrompt", { fg = "#ffffff", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPromptPrefix", { fg = "#89b4fa", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPromptCaret", { fg = "#ffcc66", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickMatchCurrent", { fg = "#ffffff", bg = "#2f4a73", bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickMatchMarked", { fg = "#ffffff", bg = "#7c5c1e" })
+				vim.api.nvim_set_hl(0, "MiniPickMatchRanges", { fg = "#ffcc66", bold = true, underline = true })
+				vim.api.nvim_set_hl(0, "MiniPickHeader", { fg = "#ffcc66", bg = float_bg, bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickPreviewLine", { bg = "#3a3a3a" })
+				vim.api.nvim_set_hl(0, "MiniPickPreviewRegion", { fg = "#ffe9a8", bg = "#7a5c00", bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickIconDirectory", { link = "Directory" })
+				vim.api.nvim_set_hl(0, "MiniPickDir", { fg = "#989898" })
+				vim.api.nvim_set_hl(0, "MiniPickPathBase", { fg = "#ffffff", bold = true })
+				vim.api.nvim_set_hl(0, "MiniPickLineNr", { fg = "#d0bc00" })
+
 				vim.api.nvim_set_hl(0, "JavaKindClass", { fg = "#4fc1e9" })
 				vim.api.nvim_set_hl(0, "JavaKindInterface", { fg = "#62b543" })
 				vim.api.nvim_set_hl(0, "JavaKindRecord", { fg = "#f0d63c" })
@@ -152,6 +216,10 @@ return {
 				vim.api.nvim_set_hl(0, "JavaKindException", { fg = "#f0b429" })
 			end
 			set_hl()
+			vim.api.nvim_create_autocmd("ColorScheme", {
+				group = vim.api.nvim_create_augroup("MiniCustomHl", { clear = true }),
+				callback = set_hl,
+			})
 
 			-- mini.map: deferred until first <C-w>l that would open it.
 			-- setup() registers the search/diagnostic/diff integrations and
@@ -211,6 +279,109 @@ return {
 					animation = require("mini.indentscope").gen_animation.none(),
 				},
 			})
+			local pick = require("mini.pick")
+			local pick_path_ns = vim.api.nvim_create_namespace("MiniPickPathParts")
+			local pick_show = function(buf_id, items, query)
+				pick.default_show(buf_id, items, query, { show_icons = true })
+				pcall(vim.api.nvim_buf_clear_namespace, buf_id, pick_path_ns, 0, -1)
+				if type(items) ~= "table" then
+					return
+				end
+				local lines = vim.api.nvim_buf_get_lines(buf_id, 0, -1, false)
+				for i, item in ipairs(items) do
+					local line = lines[i]
+					if not line then
+						break
+					end
+					local item_str = type(item) == "string" and item or (type(item) == "table" and item.path or nil)
+					if item_str then
+						local disp = item_str:gsub("%z", "│"):gsub("[\r\n]", " ")
+						local prefix_len = #line - #disp:gsub("\t", string.rep(" ", vim.o.tabstop))
+						if prefix_len >= 0 and prefix_len <= 12 then
+							local parse_str = disp:gsub("│", ":")
+							local path_str = parse_str:match("^([^:]+):%d+:%d+:")
+								or parse_str:match("^([^:]+):%d+:")
+								or parse_str
+							local path_end = prefix_len + #path_str
+							local last_slash = path_str:match("^.*()/")
+							local base_start = prefix_len
+							if last_slash then
+								vim.api.nvim_buf_set_extmark(buf_id, pick_path_ns, i - 1, prefix_len, {
+									end_row = i - 1,
+									end_col = prefix_len + last_slash,
+									hl_group = "MiniPickDir",
+									priority = 100,
+								})
+								base_start = prefix_len + last_slash
+							end
+							if base_start < path_end then
+								vim.api.nvim_buf_set_extmark(buf_id, pick_path_ns, i - 1, base_start, {
+									end_row = i - 1,
+									end_col = path_end,
+									hl_group = "MiniPickPathBase",
+									priority = 100,
+								})
+							end
+							local seg = parse_str:sub(#path_str + 1):match("^:%d+:%d+:")
+								or parse_str:sub(#path_str + 1):match("^:%d+:")
+							if seg then
+								vim.api.nvim_buf_set_extmark(buf_id, pick_path_ns, i - 1, path_end, {
+									end_row = i - 1,
+									end_col = path_end + #seg:gsub(":", "│"),
+									hl_group = "MiniPickLineNr",
+									priority = 100,
+								})
+							end
+						end
+					end
+				end
+			end
+			pick.setup({
+				source = {
+					show = pick_show,
+				},
+				mappings = {
+					scroll_up = "<C-u>",
+					scroll_down = "<C-d>",
+					delete_left = "",
+					move_up_alt = {
+						char = "<C-k>",
+						func = function()
+							vim.api.nvim_feedkeys(
+								vim.api.nvim_replace_termcodes("<C-p>", true, false, true),
+								"it",
+								false
+							)
+						end,
+					},
+					move_down_alt = {
+						char = "<C-j>",
+						func = function()
+							vim.api.nvim_feedkeys(
+								vim.api.nvim_replace_termcodes("<C-n>", true, false, true),
+								"it",
+								false
+							)
+						end,
+					},
+				},
+				window = {
+					prompt_prefix = "🛸 ",
+					config = function()
+						local width = math.max(40, math.min(math.floor(0.6 * vim.o.columns), 110))
+						local height = math.max(12, math.min(math.floor(0.5 * vim.o.lines), 30))
+						return {
+							border = "rounded",
+							anchor = "NW",
+							col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+							row = math.max(0, math.floor((vim.o.lines - height) / 2)),
+							width = width,
+							height = height,
+						}
+					end,
+				},
+			})
+			require("mini.extra").setup()
 			-- mini.diff: deferred until first BufEnter after startup.
 			-- CursorMoved is a fallback for the initial buffer, whose
 			-- BufEnter fired before VeryLazy registered this handler;
@@ -1439,7 +1610,7 @@ return {
 			vim.api.nvim_create_autocmd("InsertEnter", {
 				callback = function(a)
 					local ft = vim.bo[a.buf].filetype
-					if vim.bo[a.buf].buftype == "" and not ft:match("^fff") then
+					if vim.bo[a.buf].buftype == "" and not ft:match("^minipick") then
 						vim.api.nvim_exec_autocmds("User", { pattern = "BlinkLoad" })
 						return true
 					end
@@ -1450,7 +1621,7 @@ return {
 		opts = {
 			enabled = function()
 				local ft = vim.bo.filetype
-				return not ft:match("^fff")
+				return not ft:match("^minipick")
 					and not ft:match("^sqlleet")
 					and ft ~= "TelescopePrompt"
 					and vim.bo.buftype ~= "prompt"
@@ -2062,145 +2233,6 @@ return {
 			},
 		},
 		cmd = { "CsvViewEnable", "CsvViewDisable", "CsvViewToggle" },
-	},
-	{
-		"dmtrKovalenko/fff.nvim",
-		build = function()
-			require("fff.download").download_or_build_binary()
-		end,
-		config = function()
-			require("fff").setup({
-				install = {
-					timeout = 1200,
-				},
-				title = "Find Files",
-				max_results = 100,
-				max_threads = 2,
-				lazy_sync = true,
-
-				prompt = "🛸 ",
-				layout = {
-					width = 0.75,
-					height = 0.85,
-					prompt_position = "bottom",
-					preview_position = "right",
-					preview_size = 0.5,
-					flex = false,
-				},
-				preview = {
-					enabled = true,
-					max_lines = 100,
-					max_size = 10 * 1024 * 1024,
-					chunk_size = 8192,
-					binary_file_threshold = 1024,
-					line_numbers = false,
-					wrap_lines = false,
-					show_file_info = true,
-					history = {
-						enabled = true,
-						db_path = vim.fn.stdpath("data") .. "/fff_queries",
-						min_combo_count = 3,
-						combo_boost_score_multiplier = 100,
-					},
-				},
-				keymaps = {
-					close = { "<C-c>", "<Esc>" },
-					select = "<CR>",
-					select_split = "<C-s>",
-					select_vsplit = "<C-v>",
-					select_tab = "<C-t>",
-
-					move_up = { "<Up>", "<C-p>", "<C-k>" },
-					move_down = { "<Down>", "<C-n>", "<C-j>" },
-					preview_scroll_up = "<C-u>",
-					preview_scroll_down = "<C-d>",
-				},
-				git = {
-					status_text_color = true,
-				},
-
-				hl = {
-					border = "FloatBorder",
-					normal = "Normal",
-					cursor = "CursorLine",
-					matched = "IncSearch",
-					title = "Title",
-					prompt = "Question",
-					active_file = "Visual",
-					frecency = "Number",
-					debug = "Comment",
-					git_staged = "FFFGitStaged",
-					git_modified = "FFFGitModified",
-					git_deleted = "FFFGitDeleted",
-					git_renamed = "FFFGitRenamed",
-					git_untracked = "FFFGitUntracked",
-					git_ignored = "FFFGitIgnored",
-				},
-				frecency = {
-					enabled = true,
-					db_path = vim.fn.stdpath("cache") .. "/fff_nvim",
-				},
-				history = {
-					enabled = true,
-					db_path = vim.fn.stdpath("data") .. "/fff_queries",
-					min_combo_count = 3,
-					combo_boost_score_multiplier = 100,
-				},
-
-				debug = {
-					show_scores = false,
-				},
-			})
-		end,
-		keys = {
-			{
-				"<leader>fg",
-				function()
-					require("fff").find_files()
-					vim.api.nvim_feedkeys("git:modified ", "t", false)
-				end,
-				desc = "Find git modified files",
-			},
-			{
-				"<leader>ff",
-				function()
-					require("fff").find_files()
-				end,
-				desc = "Open file picker",
-			},
-			{
-				"<leader>fw",
-				function()
-					require("fff").live_grep({
-						grep = {
-							modes = { "plain" },
-						},
-					})
-				end,
-				desc = "Live fffuzy grep word",
-			},
-			{
-				"<leader>fe",
-				function()
-					local files = vim.fn.systemlist({
-						"rg",
-						"--files",
-						"--hidden",
-						"--no-ignore",
-						"-g",
-						".env*",
-						"-g",
-						"!{.git,node_modules}",
-					})
-					vim.ui.select(files, { prompt = "Env files" }, function(f)
-						if f then
-							vim.cmd("edit " .. vim.fn.fnameescape(f))
-						end
-					end)
-				end,
-				desc = "Find .env files",
-			},
-		},
 	},
 	{
 		"folke/flash.nvim",
@@ -2925,7 +2957,6 @@ return {
 		dependencies = {
 			"nvim-lua/plenary.nvim",
 			"MunifTanjim/nui.nvim",
-			"dmtrKovalenko/fff.nvim",
 		},
 		config = function()
 			require("spring-initializr").setup()

@@ -10,7 +10,6 @@
   "csvview.nvim": { "branch": "main", "commit": "f61cdcd2053f23df2620cc4f2c6b15bcd19725fa" },
   "delombok.nvim": { "branch": "master", "commit": "31037d586f58c92c33d70eab60d4ff2931d43a01" },
   "dockyard.nvim": { "branch": "main", "commit": "422ba43755fdf0940502bd69fb5cd48ba6b43311" },
-  "fff.nvim": { "branch": "main", "commit": "a5665ceecc802aacede815f1a46bd0108e101959" },
   "fidget.nvim": { "branch": "main", "commit": "9e0201673e08e997e7cf52afca5565c70bd117f3" },
   "flash.nvim": { "branch": "main", "commit": "5f0f270fdc7c5b0c21d903ee85b9cb06f2ac636a" },
   "friendly-snippets": { "branch": "main", "commit": "7a1c9f7897a4eb078b157a04c7af81e5869215b1" },

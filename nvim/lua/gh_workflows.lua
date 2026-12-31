@@ -3,7 +3,7 @@
 --   require('gh_workflow')
 --
 -- Commands:
---   :GHWorkflow         pick a template with fff.nvim (search by name/description/category)
+--   :GHWorkflow         pick a template with mini.pick (search by name/description/category)
 --   :GHWorkflow!        same, but refresh the cached templates from GitHub first
 --   :GHWorkflowSelect   pick with vim.ui.select (optional query, e.g. :GHWorkflowSelect java maven)
 --   :GHWorkflowSelect!  same, refreshing the cache first
@@ -109,11 +109,12 @@ local function install(item, root)
 end
 
 ---------------------------------------------------------------------------
--- fff.nvim picker
--- fff only searches files, so each template is written to a staging dir as a
--- file whose NAME contains "<name> - <description> [<categories>]". fff
--- fuzzy-matches that name and previews the YAML. Opening a staged file is
--- intercepted by the autocmd below, which installs it into the project.
+-- mini.pick picker
+-- MiniPick's files picker only searches files, so each template is written
+-- to a staging dir as a file whose NAME contains
+-- "<name> - <description> [<categories>]". MiniPick fuzzy-matches that name
+-- and previews the YAML (<Tab> toggles the preview). Opening a staged file
+-- is intercepted by the autocmd below, which installs it into the project.
 ---------------------------------------------------------------------------
 
 local function safe(s)
@@ -150,13 +151,11 @@ vim.api.nvim_create_user_command('GHWorkflow', function(opts)
   if not sync(opts.bang) then return end
   stage_templates(load_templates(), project_root())
 
-  local ok, fff = pcall(require, 'fff')
-  if ok and fff.find_files_in_dir then
-    fff.find_files_in_dir(stage)
-  elseif vim.fn.exists(':FFFFind') == 2 then
-    vim.cmd('FFFFind ' .. vim.fn.fnameescape(stage))
+  local ok, pick = pcall(require, 'mini.pick')
+  if ok and pick.builtin and pick.builtin.files then
+    pick.builtin.files(nil, { source = { name = 'Workflow template', cwd = stage } })
   else
-    vim.notify('fff.nvim not found, try :GHWorkflowSelect instead', vim.log.levels.ERROR)
+    vim.notify('mini.pick not found, try :GHWorkflowSelect instead', vim.log.levels.ERROR)
   end
 end, { bang = true })
 
