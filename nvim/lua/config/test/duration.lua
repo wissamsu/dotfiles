@@ -15,14 +15,23 @@ end
 
 JunitResult.merge_results = function(results, ...)
 	local out = merge(results, ...)
+	local runs = { total = #results, passed = 0 }
 	out.duration = 0
 	for _, r in ipairs(results) do
-		out.duration = out.duration + seconds(r)
+		local s = seconds(r)
+		out.duration = out.duration + s
+		if r:status() == "passed" then
+			runs.passed = runs.passed + 1
+		end
 	end
+	out.runs = runs
 	return out
 end
 
 local function format(s)
+	if s < 0.001 then
+		return "<1ms"
+	end
 	if s < 1 then
 		return ("%dms"):format(math.floor(s * 1000 + 0.5))
 	end
@@ -47,12 +56,14 @@ local function show(pos, res)
 
 	vim.api.nvim_buf_clear_namespace(buf, ns, row, row + 1)
 	local failed = res.status == "failed"
+	local text = (failed and "✗ " or "✓ ") .. format(res.duration)
+	local runs = res.runs
+	if runs then
+		text = ("%s  %d/%d passed"):format(text, runs.passed, runs.total)
+	end
 	vim.api.nvim_buf_set_extmark(buf, ns, row, 0, {
 		virt_text = {
-			{
-				(failed and "✗ " or "✓ ") .. format(res.duration),
-				failed and "DiagnosticError" or "DiagnosticOk",
-			},
+			{ text, failed and "DiagnosticError" or "DiagnosticOk" },
 		},
 	})
 end
