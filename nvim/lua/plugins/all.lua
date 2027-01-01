@@ -2213,6 +2213,50 @@ return {
 
 		config = function(_, opts)
 			require("blink.cmp").setup(opts)
+			-- show overloads of the same method with the fewest arguments first
+			local sorter = require("blink.cmp.fuzzy.sort")
+			local blink_sort = sorter.sort
+
+			local function signature(item)
+				local detail = item.labelDetails and item.labelDetails.detail or ""
+				local text = item.label .. detail
+				local name = text:match("^([%w_$]+)%s*%(")
+				local params = name and text:match("%b()")
+				if not params then
+					return
+				end
+				-- drop generics so Map<K, V> counts as one argument
+				params = params:sub(2, -2):gsub("%b<>", "")
+				local count = params:match("%S") and select(2, params:gsub(",", "")) + 1 or 0
+				return name, count
+			end
+
+			sorter.sort = function(list, funcs)
+				list = blink_sort(list, funcs)
+				-- reorder overloads only within the slots they already occupy
+				local groups = {}
+				for i, item in ipairs(list) do
+					local name, count = signature(item)
+					if name then
+						local group = groups[name] or {}
+						groups[name] = group
+						group[#group + 1] = { slot = i, count = count, item = item }
+					end
+				end
+				for _, group in pairs(groups) do
+					local ordered = vim.list_extend({}, group)
+					table.sort(ordered, function(a, b)
+						if a.count ~= b.count then
+							return a.count < b.count
+						end
+						return a.slot < b.slot
+					end)
+					for i, entry in ipairs(ordered) do
+						list[group[i].slot] = entry.item
+					end
+				end
+				return list
+			end
 			-- blink-cmp-deps calls context.get_pos(), which blink 1.10.2's
 			-- completion context does not provide; shim it (0-indexed row/col).
 			local blink_context = require("blink.cmp.completion.trigger.context")

@@ -359,6 +359,7 @@ vim.lsp.config("jdtls", {
 				downloadSources = false,
 			},
 			completion = {
+				matchCase = "off",
 				favoriteStaticMembers = {
 					"org.junit.jupiter.api.Assertions.*",
 					"org.assertj.core.api.Assertions.*",
