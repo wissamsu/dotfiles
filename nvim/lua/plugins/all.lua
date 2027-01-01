@@ -11,6 +11,17 @@ local js_ft = {
 	"typescriptreact",
 }
 return {
+	-- {
+	-- 	"JetBrains/intellij-lsp.nvim",
+	-- 	dependencies = { "mfussenegger/nvim-dap" }, -- optional: run and debug
+	-- 	ft = "kotlin",
+	-- 	opts = {
+	-- 		completion_delay = 0,
+	-- 		folding = false,
+	-- 		document_highlight = false,
+	-- 		filetypes = { "kotlin" },
+	-- 	},
+	-- },
 	{
 		"windwp/nvim-ts-autotag",
 		ft = vim.list_extend(vim.deepcopy(js_ft), { "html", "htmlangular", "vue", "xml" }),
