@@ -346,6 +346,17 @@ end
 vim.lsp.config("jdtls", {
 	cmd = start_jdtls,
 	filetypes = { "java" },
+	handlers = {
+		["language/status"] = function(_, result)
+			if result.type ~= "ServiceReady" or vim.fn.mode() ~= "i" or vim.bo.filetype ~= "java" then
+				return
+			end
+			require("blink.cmp.completion.trigger").hide()
+			vim.schedule(function()
+				require("blink.cmp").show()
+			end)
+		end,
+	},
 	root_dir = jdtls_root_dir,
 	capabilities = vim.lsp.protocol.make_client_capabilities(),
 	init_options = {

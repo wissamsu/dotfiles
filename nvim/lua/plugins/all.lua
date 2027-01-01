@@ -140,7 +140,40 @@ return {
 			{
 				"<leader>ff",
 				function()
-					require("mini.pick").builtin.files(nil, { source = { name = "Find Files" } })
+					local pick = require("mini.pick")
+
+					local match = function(stritems, inds, query)
+						local matched = pick.default_match(stritems, inds, query, { sync = true })
+						if not matched or #query == 0 then
+							return matched
+						end
+
+						local word = table.concat(query):lower()
+						local rank = {}
+						for order, i in ipairs(matched) do
+							local path = stritems[i]
+							local name = path:match("[^/]*$")
+							local in_name = name:lower():find(word, 1, true) ~= nil
+							rank[i] = {
+								in_name and 0 or 1,
+								in_name and #name or 0,
+								in_name and #path or 0,
+								order,
+							}
+						end
+
+						table.sort(matched, function(a, b)
+							for k = 1, 4 do
+								if rank[a][k] ~= rank[b][k] then
+									return rank[a][k] < rank[b][k]
+								end
+							end
+							return false
+						end)
+						return matched
+					end
+
+					pick.builtin.files(nil, { source = { name = "Find Files", match = match } })
 				end,
 				desc = "Open file picker",
 			},
