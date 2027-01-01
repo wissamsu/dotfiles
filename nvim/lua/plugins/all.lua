@@ -2378,7 +2378,7 @@ return {
 		cmd = { "DapContinue", "DapToggleBreakpoint" },
 		dependencies = {
 			"docker/nvim-dap-docker",
-			"mfussenegger/nvim-dap-python",
+			{ "mfussenegger/nvim-dap-python", lazy = true },
 			"rcarriga/nvim-dap-ui",
 			"nvim-neotest/nvim-nio",
 			"theHamsta/nvim-dap-virtual-text",
