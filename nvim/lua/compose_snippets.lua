@@ -1,5 +1,3 @@
--- blink.cmp source: offers the compose examples found on an image's Docker Hub page
--- while you type `image: ...` in a compose file.
 local api = vim.api
 local uv = vim.uv or vim.loop
 
@@ -8,17 +6,14 @@ local DEBOUNCE_MS = 250
 local MIN_CHARS = 3
 local SEARCH_RESULTS = 6
 
--- Names that don't exist as an official image, mapped to the repo you probably mean.
 local ALIASES = {
 	kafka = "apache/kafka",
 }
 
--- Your own setups, for images whose page has no compose example.
--- Key: image name without tag ("library/..." for official ones). Value: compose YAML.
 local CUSTOM = {}
 
-local cache = {} -- url -> { at, data }
-local waiting = {} -- url -> callbacks
+local cache = {}
+local waiting = {}
 
 local function get_json(url, callback)
 	local hit = cache[url]
@@ -37,7 +32,6 @@ local function get_json(url, callback)
 		vim.schedule_wrap(function(result)
 			local ok, data = pcall(vim.json.decode, result.stdout or "")
 			data = ok and type(data) == "table" and data or nil
-			-- Don't cache network errors or rate limits; do cache "not found".
 			if
 				result.code == 0
 				and data
@@ -62,7 +56,6 @@ local function is_content(line)
 	return not (line:match("^%s*$") or line:match("^%s*#"))
 end
 
--- "apache/kafka:4.0" -> "apache/kafka", "postgres" -> "library/postgres"
 local function repo_of(ref)
 	ref = (ref or ""):gsub("[\"']", ""):gsub("@.*$", ""):gsub(":[^/]*$", "")
 	ref = ref:gsub("^docker%.io/", ""):lower()
@@ -72,7 +65,6 @@ local function repo_of(ref)
 	return ref
 end
 
--- Split lines into entries that start at the shallowest indent.
 local function split_entries(lines)
 	local entries, base, current = {}, nil, nil
 	for _, line in ipairs(lines) do
@@ -108,7 +100,7 @@ local function parse_compose(block, repo)
 		if top.key == "services" then
 			snippet.services = split_entries(top.body)
 		elseif top.key:match("^x%-") then
-			return nil -- anchors would end up below their use
+			return nil
 		elseif top.key ~= "version" and top.key ~= "name" then
 			snippet.sections[#snippet.sections + 1] = top
 		end
@@ -129,7 +121,6 @@ local function mentions(text, word)
 	return text:find("%f[%w_-]" .. vim.pesc(word) .. "%f[^%w_-]") ~= nil
 end
 
--- A copy with just the image's own service, if that service doesn't use the others.
 local function solo(snippet)
 	if #snippet.services < 2 then
 		return nil
@@ -189,7 +180,6 @@ local function extract_snippets(markdown, repo)
 	return snippets
 end
 
--- Build the edits that drop `snippet` into the user's file.
 local function build_edits(lines, row, value_start, value_end, snippet)
 	local line = lines[row + 1]
 	local indent = indent_of(line)
@@ -202,7 +192,7 @@ local function build_edits(lines, row, value_start, value_end, snippet)
 		end
 	end
 	if not header or header_indent == 0 then
-		return nil -- not inside a service
+		return nil
 	end
 
 	local last = row
@@ -224,7 +214,6 @@ local function build_edits(lines, row, value_start, value_end, snippet)
 		end
 	end
 
-	-- keys for the service being edited
 	local main, skipping = {}, false
 	for _, l in ipairs(snippet.main.body) do
 		local key = l:match("^([%w_.-]+)%s*:")
@@ -236,13 +225,12 @@ local function build_edits(lines, row, value_start, value_end, snippet)
 		end
 	end
 
-	local after = {} -- 0-based line -> lines to add below it
+	local after = {}
 	local function add(at, new)
 		after[at] = after[at] or {}
 		vim.list_extend(after[at], new)
 	end
 
-	-- other services from the same example (zookeeper, database, ...)
 	local names = {}
 	for _, l in ipairs(lines) do
 		if indent_of(l) == header_indent then
@@ -259,7 +247,6 @@ local function build_edits(lines, row, value_start, value_end, snippet)
 		end
 	end
 
-	-- top-level volumes, networks, ...
 	local eof = #lines - 1
 	while eof > last and not lines[eof + 1]:match("%S") do
 		eof = eof - 1
@@ -302,7 +289,6 @@ local function build_edits(lines, row, value_start, value_end, snippet)
 		end
 	end
 
-	-- If the value is quoted, replace the quotes too.
 	local start_col, end_col = value_start, value_end
 	local quote = line:sub(start_col, start_col)
 	if (quote == '"' or quote == "'") and line:sub(end_col + 1, end_col + 1) == quote then
@@ -336,7 +322,6 @@ local function hub_repo_url(repo)
 	return "https://hub.docker.com/v2/repositories/" .. repo .. "/"
 end
 
--- Repos worth checking for what has been typed so far.
 local function find_repos(query, callback)
 	local repos, seen = {}, {}
 	local function add(name)
@@ -351,7 +336,6 @@ local function find_repos(query, callback)
 	end
 	add(ALIASES[query])
 	add(query)
-	-- "quay.io/...", "ghcr.io/..." are not on Docker Hub, so don't search it
 	local host = query:match("^([^/]+)/")
 	if host and host:find(".", 1, true) then
 		return callback(repos)
@@ -396,7 +380,6 @@ function source:get_completions(ctx, callback)
 	local line = lines[row + 1] or ""
 	local prefix = line:match("^%s+image%s*:%s*[\"']?")
 	local value = prefix and line:sub(#prefix + 1):match("^[%w_./-]*")
-	-- only while typing the name: no tag yet, cursor at the end of it
 	if not value or #value < MIN_CHARS or col ~= #prefix + #value or line:sub(col + 1, col + 1) == ":" then
 		return reply({})
 	end
@@ -466,8 +449,6 @@ function source:get_completions(ctx, callback)
 	end
 end
 
--- Reminder beside `image:` lines, and a picker for the same setups --------------
-
 local ns = api.nvim_create_namespace("compose_snippets_hint")
 local KEY = "<leader>cs"
 
@@ -478,7 +459,6 @@ local function is_compose(bufnr)
 		or name:match("^compose[%.%-]?.*%.ya?ml$") ~= nil
 end
 
--- "    image: nginx:1" -> column where the value starts, and the value
 local function image_on(line)
 	local prefix = line:match("^%s+image%s*:%s*[\"']?")
 	local ref = prefix and line:sub(#prefix + 1):match("^[%w_./:-]+")
@@ -487,7 +467,6 @@ local function image_on(line)
 	end
 end
 
--- Setups for exactly this image (no Hub search).
 local function lookup(ref, callback)
 	local name = ref:gsub(":[^/]*$", ""):lower()
 	local repo = repo_of(ALIASES[name] or name)
@@ -502,7 +481,6 @@ local function lookup(ref, callback)
 	end)
 end
 
--- True while the service has nothing but its image.
 local function is_bare(lines, row)
 	local indent = indent_of(lines[row + 1])
 	for _, step in ipairs({ -1, 1 }) do
@@ -545,7 +523,6 @@ local function refresh(bufnr)
 	end
 end
 
--- Picker window: editor background, setups grouped under their service.
 local pick_ns = api.nvim_create_namespace("compose_snippets_pick")
 
 local function set_highlights()
@@ -560,7 +537,6 @@ local function open_picker(choices, on_choice)
 	set_highlights()
 	local text, marks, by_line, option_lines = {}, {}, {}, {}
 
-	-- each part is { text, highlight }
 	local function push(parts)
 		local line = ""
 		for _, part in ipairs(parts) do
@@ -659,7 +635,6 @@ local function open_picker(choices, on_choice)
 	go(1)
 end
 
--- Lists the setups for every image in the file, so the cursor can be anywhere.
 function source.pick()
 	local bufnr = api.nvim_get_current_buf()
 	local lines = api.nvim_buf_get_lines(bufnr, 0, -1, false)
@@ -697,7 +672,7 @@ function source.pick()
 			end
 			local image, snippet = choice.image, choice.snippet
 			if image.ref:match(":[^/]*$") then
-				snippet.image = image.ref -- keep the tag you chose
+				snippet.image = image.ref
 			end
 			local edit, extra =
 				build_edits(lines, image.row, image.value_start, image.value_start + #image.ref, snippet)

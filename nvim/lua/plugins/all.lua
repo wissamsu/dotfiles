@@ -1794,6 +1794,15 @@ return {
 				},
 			},
 
+			cmdline = {
+				sources = function()
+					local t = vim.fn.getcmdtype()
+					if t == "/" or t == "?" then
+						return { "buffer" } -- keep word suggestions when searching
+					end
+					return { "cmdline" }
+				end,
+			},
 			sources = {
 				default = { "lsp", "path", "snippets" },
 				per_filetype = {
