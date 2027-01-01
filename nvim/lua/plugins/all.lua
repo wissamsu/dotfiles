@@ -1105,24 +1105,6 @@ return {
 				end,
 				desc = "Prev diagnostic",
 			},
-			{
-				"<leader>cs",
-				function()
-					require("trouble").toggle({
-						mode = "symbols",
-						focus = true,
-						win = {
-							position = "bottom",
-							size = { height = 0.4 },
-							keys = {
-								["<cr>"] = "jump_close",
-								["<2-leftmouse>"] = "jump_close",
-							},
-						},
-					})
-				end,
-				desc = "Symbols (Trouble)",
-			},
 		},
 	},
 	{
@@ -1631,6 +1613,7 @@ return {
 		event = "User BlinkLoad",
 
 		init = function()
+			require("compose_snippets").setup()
 			vim.api.nvim_create_autocmd("InsertEnter", {
 				callback = function(a)
 					local ft = vim.bo[a.buf].filetype
@@ -1781,6 +1764,7 @@ return {
 										docker_tags = "DT",
 										docker_env = "DE",
 										docker_volumes = "DV",
+										docker_snippets = "DS",
 									}
 									return "[" .. (names[ctx.source_id] or ctx.source_id:upper()) .. "]"
 								end,
@@ -1816,14 +1800,29 @@ return {
 					sql = { inherit_defaults = true, "dadbod" },
 					mysql = { inherit_defaults = true, "dadbod" },
 					plsql = { inherit_defaults = true, "dadbod" },
-					yaml = { inherit_defaults = true, "docker_tags", "docker_env", "docker_volumes", "docker_ports" },
-					yml = { inherit_defaults = true, "docker_tags", "docker_env", "docker_volumes", "docker_ports" },
+					yaml = {
+						inherit_defaults = true,
+						"docker_tags",
+						"docker_env",
+						"docker_volumes",
+						"docker_ports",
+						"docker_snippets",
+					},
+					yml = {
+						inherit_defaults = true,
+						"docker_tags",
+						"docker_env",
+						"docker_volumes",
+						"docker_ports",
+						"docker_snippets",
+					},
 					["yaml.docker-compose"] = {
 						inherit_defaults = true,
 						"docker_tags",
 						"docker_env",
 						"docker_volumes",
 						"docker_ports",
+						"docker_snippets",
 					},
 					dockerfile = { inherit_defaults = true, "docker_tags" },
 					htmlangular = { inherit_defaults = true, "angular_tags" },
@@ -1932,6 +1931,12 @@ return {
 						opts = { mode = "ports" },
 						async = true,
 						score_offset = 5,
+					},
+					docker_snippets = {
+						name = "Docker snippets",
+						module = "compose_snippets",
+						async = true,
+						score_offset = 10,
 					},
 					buffer = {
 						min_keyword_length = 1,
