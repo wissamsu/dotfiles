@@ -578,6 +578,36 @@ local function open_picker(choices, on_choice)
 	width = math.max(1, math.min(width, vim.o.columns - 4))
 	local height = math.max(1, math.min(#text, vim.o.lines - 6))
 
+	-- size the preview for the largest snippet so it doesn't jump around
+	local preview_width, preview_height = 40, 1
+	for _, choice in ipairs(choices) do
+		local yaml = vim.split(choice.snippet.text, "\n", { plain = true })
+		preview_height = math.max(preview_height, #yaml)
+		for _, line in ipairs(yaml) do
+			preview_width = math.max(preview_width, api.nvim_strwidth(line))
+		end
+	end
+
+	-- beside the list if there is room, otherwise below it
+	local row, col, preview_row, preview_col
+	local room = vim.o.columns - width - 6
+	if room >= 40 then
+		preview_width = math.min(preview_width, room)
+		preview_height = math.max(1, math.min(preview_height, vim.o.lines - 6))
+		height = math.max(height, math.min(preview_height, vim.o.lines - 6))
+		preview_height = height
+		row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
+		col = math.max(0, math.floor((vim.o.columns - width - preview_width - 4) / 2))
+		preview_row, preview_col = row, col + width + 2
+	else
+		height = math.max(1, math.min(height, math.floor(vim.o.lines / 3)))
+		preview_width = width
+		preview_height = math.max(1, math.min(preview_height, vim.o.lines - height - 6))
+		row = math.max(0, math.floor((vim.o.lines - height - preview_height - 4) / 2))
+		col = math.max(0, math.floor((vim.o.columns - width) / 2))
+		preview_row, preview_col = row + height + 2, col
+	end
+
 	local buf = api.nvim_create_buf(false, true)
 	api.nvim_buf_set_lines(buf, 0, -1, false, text)
 	vim.bo[buf].modifiable = false
@@ -588,8 +618,8 @@ local function open_picker(choices, on_choice)
 
 	local win = api.nvim_open_win(buf, true, {
 		relative = "editor",
-		row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
-		col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+		row = row,
+		col = col,
 		width = width,
 		height = height,
 		style = "minimal",
@@ -597,6 +627,40 @@ local function open_picker(choices, on_choice)
 		title = " Compose setups ",
 		title_pos = "center",
 	})
+
+	local preview_buf = api.nvim_create_buf(false, true)
+	vim.bo[preview_buf].bufhidden = "wipe"
+	-- highlight without setting filetype, so no LSP or FileType autocmds attach
+	if not pcall(vim.treesitter.start, preview_buf, "yaml") then
+		vim.bo[preview_buf].syntax = "yaml"
+	end
+	local preview = api.nvim_open_win(preview_buf, false, {
+		relative = "editor",
+		row = preview_row,
+		col = preview_col,
+		width = preview_width,
+		height = preview_height,
+		style = "minimal",
+		border = "rounded",
+		title = " Preview ",
+		title_pos = "center",
+		focusable = false,
+	})
+	vim.wo[preview].winhighlight = "NormalFloat:Normal,FloatBorder:ComposePickBorder,FloatTitle:ComposePickTitle"
+	vim.wo[preview].wrap = false
+
+	local shown
+	local function update_preview()
+		local choice = by_line[api.nvim_win_get_cursor(win)[1]]
+		if not choice or choice == shown or not api.nvim_win_is_valid(preview) then
+			return
+		end
+		shown = choice
+		api.nvim_buf_set_lines(preview_buf, 0, -1, false, vim.split(choice.snippet.text, "\n", { plain = true }))
+		api.nvim_win_set_cursor(preview, { 1, 0 })
+	end
+	api.nvim_create_autocmd("CursorMoved", { buffer = buf, callback = update_preview })
+
 	vim.wo[win].winhighlight =
 		"NormalFloat:Normal,FloatBorder:ComposePickBorder,FloatTitle:ComposePickTitle,CursorLine:Visual"
 	vim.wo[win].cursorline = true
@@ -606,10 +670,14 @@ local function open_picker(choices, on_choice)
 	local function go(to)
 		index = (to - 1) % #option_lines + 1
 		api.nvim_win_set_cursor(win, { option_lines[index], 0 })
+		update_preview()
 	end
 	local function close()
 		if api.nvim_win_is_valid(win) then
 			api.nvim_win_close(win, true)
+		end
+		if api.nvim_win_is_valid(preview) then
+			api.nvim_win_close(preview, true)
 		end
 	end
 	local function map(keys, fn)
@@ -622,6 +690,19 @@ local function open_picker(choices, on_choice)
 	end)
 	map({ "k", "<Up>", "<S-Tab>", "<C-p>" }, function()
 		go(index - 1)
+	end)
+	local function scroll(key)
+		if api.nvim_win_is_valid(preview) then
+			api.nvim_win_call(preview, function()
+				vim.cmd.normal({ api.nvim_replace_termcodes(key, true, false, true), bang = true })
+			end)
+		end
+	end
+	map({ "<C-d>" }, function()
+		scroll("<C-d>")
+	end)
+	map({ "<C-u>" }, function()
+		scroll("<C-u>")
 	end)
 	map({ "<CR>" }, function()
 		local choice = by_line[api.nvim_win_get_cursor(win)[1]]
