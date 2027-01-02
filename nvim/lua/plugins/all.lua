@@ -14,12 +14,22 @@ return {
 	{
 		"JetBrains/intellij-lsp.nvim",
 		dependencies = { "mfussenegger/nvim-dap" }, -- optional: run and debug
-		ft = "kotlin",
 		opts = {
-			completion_delay = 0,
+			filetypes = { "kotlin" },
+			accept_eula = true,
+			region = "americas",
+			data_sharing = "none",
+			default_sdk = "~/.sdkman/candidates/java/current",
+			jvm_args = { "-Xms512m", "-Xmx3072m", "-XX:+UseG1GC" },
+			completion = false,
+			signature_help = false,
 			folding = false,
 			document_highlight = false,
-			filetypes = { "kotlin" },
+			format_on_save = false,
+			keymaps = { prefix = "<localleader>" },
+			run = true,
+			test = true,
+			debug = true,
 		},
 	},
 	{
@@ -1881,7 +1891,7 @@ return {
 					htmlangular = { inherit_defaults = true, "angular_tags" },
 					drools = { inherit_defaults = true, "drools_packages" },
 					groovy = { inherit_defaults = true, "deps" },
-					kotlin = { inherit_defaults = true, "deps" },
+					kotlin = { inherit_defaults = true },
 					toml = { inherit_defaults = true, "deps" },
 					xml = { inherit_defaults = true, "deps" },
 					dap_expr = { "dap_expr" },
@@ -2179,7 +2189,12 @@ return {
 									return out
 								end
 								local cached = kotlin_prefetch_cache[context.bufnr]
-								if cached and type(cached.items) == "table" then
+								if
+									cached
+									and type(cached.items) == "table"
+									and cached.at
+									and vim.uv.now() - cached.at < 5000
+								then
 									local adapted = vim.deepcopy(refine(cached.items, context.line, context.cursor[2]))
 									for _, item in ipairs(adapted) do
 										item.source_id = "lsp"
@@ -2189,7 +2204,11 @@ return {
 										if type(item.detail) == "string" then
 											item.detail = item.detail:gsub("import from ", "")
 										end
-										if type(item.textEdit) == "table" and type(item.textEdit.range) == "table" then
+										if
+											item.insertTextFormat ~= vim.lsp.protocol.InsertTextFormat.Snippet
+											and type(item.textEdit) == "table"
+											and type(item.textEdit.range) == "table"
+										then
 											local start_col = item.textEdit.range.start
 													and item.textEdit.range.start.character
 												or 0
@@ -2219,7 +2238,8 @@ return {
 												it.detail = it.detail:gsub("import from ", "")
 											end
 										end
-										kotlin_prefetch_cache[context.bufnr] = { items = response.items }
+										kotlin_prefetch_cache[context.bufnr] =
+											{ items = response.items, at = vim.uv.now() }
 										response.items = refine(response.items, context.line, context.cursor[2])
 									end
 									return callback(response)
@@ -2313,8 +2333,8 @@ return {
 			require("java_factory").setup()
 
 			local function set_max_items(args)
-				require("blink.cmp.config").completion.list.max_items = vim.bo[args.buf].filetype == "java" and 100
-					or 300
+				local ft = vim.bo[args.buf].filetype
+				require("blink.cmp.config").completion.list.max_items = (ft == "java" or ft == "kotlin") and 100 or 300
 			end
 			vim.api.nvim_create_autocmd({ "InsertEnter", "FileType" }, {
 				group = vim.api.nvim_create_augroup("BlinkMaxItemsByFiletype", { clear = true }),
@@ -2640,7 +2660,7 @@ return {
 			dap.set_log_level("WARN")
 
 			dap.listeners.after.event_initialized["exc-bps"] = function(session)
-				if session.config.type == "java" then
+				if session.config.type == "java" or session.config.type == "intellij_jvm" then
 					dap.set_exception_breakpoints({ "all" })
 				end
 			end
@@ -2700,7 +2720,12 @@ return {
 					jd.cleanup_terminal(session)
 				end
 				local okk, kd = pcall(require, "config.dap.kotlin-dap")
-				if okk and session and session.config and session.config.type == "kotlin" then
+				if
+					okk
+					and session
+					and session.config
+					and (session.config.type == "kotlin" or session.config.type == "intellij_jvm")
+				then
 					kd.cleanup_terminal(session)
 				end
 			end
@@ -2847,6 +2872,10 @@ return {
 			{
 				"<leader>td",
 				function()
+					if vim.bo.filetype == "kotlin" and #vim.lsp.get_clients({ name = "intellij" }) > 0 then
+						vim.cmd("IntellijLspTestDebug")
+						return
+					end
 					require("neotest").run.run({ strategy = "dap" })
 				end,
 				desc = "Test: debug nearest",
@@ -3132,7 +3161,6 @@ return {
 			"jdtls",
 			"json-lsp",
 			"kotlin-debug-adapter",
-			"kotlin-language-server",
 			"ktlint",
 			"lemminx",
 			"lua-language-server",

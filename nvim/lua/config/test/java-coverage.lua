@@ -730,6 +730,12 @@ function M.methods()
 end
 
 M.ensure_plugin = ensure_plugin
+function M.agent_jar()
+	local agent = ensure_jars()
+	return agent
+end
+
+M.schedule_report = schedule_report
 
 function M.setup(adapter)
 	if adapter._coverage_wrapped then
@@ -770,7 +776,8 @@ function M.setup(adapter)
 				return
 			end
 			local ft = vim.bo[args.buf].filetype
-			if ft ~= "java" and not vim.api.nvim_buf_get_name(args.buf):match("%.java$") then
+			local name = vim.api.nvim_buf_get_name(args.buf)
+			if ft ~= "java" and ft ~= "kotlin" and not name:match("%.java$") and not name:match("%.kt$") then
 				return
 			end
 			local ok, signs = pcall(require, "coverage.signs")

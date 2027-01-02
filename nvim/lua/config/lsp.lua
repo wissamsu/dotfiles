@@ -45,6 +45,7 @@ local by_ft = {
 	properties = { "java", "camel" },
 	jproperties = { "java" },
 	java = { "java", "camel" },
+	kotlin = {},
 	c = { "clangd" },
 	cpp = { "clangd" },
 	objc = { "clangd" },
@@ -82,6 +83,7 @@ local servers_by_module = {
 	vue = { "vue_ls" },
 	camel = {}, -- self-enables from config.lsp.camel only in Camel projects
 	java = { "jdtls", "springls" },
+	kotlin = {},
 	clangd = { "clangd" },
 }
 
