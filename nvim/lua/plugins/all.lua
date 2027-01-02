@@ -2463,6 +2463,19 @@ return {
 			local sdk = vim.fn.expand(vim.env.ANDROID_HOME or "~/Android/Sdk")
 			vim.g.android_sdk = sdk
 
+			-- Also detect modules that use the version catalog
+			local path = vim.api.nvim_get_runtime_file("lua/android-nvim.lua", false)[1]
+			local src = table.concat(vim.fn.readfile(path), "\n")
+			local old = [[content:find("com%.android%.application") ~= nil]]
+			local new = old .. [[ or content:find("libs%.plugins%.android%.application") ~= nil]]
+			local patched, count = src:gsub(vim.pesc(old), function()
+				return new
+			end, 1)
+			if count == 0 then
+				vim.notify("android-nvim patch no longer applies", vim.log.levels.WARN)
+			end
+			package.loaded["android-nvim"] = assert(loadstring(patched, "@" .. path))()
+
 			require("android-nvim").setup()
 
 			-- Launch with the SDK's emulator binary, so the `android` CLI isn't needed
