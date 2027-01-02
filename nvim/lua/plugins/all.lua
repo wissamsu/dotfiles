@@ -27,6 +27,7 @@ return {
 			folding = false,
 			document_highlight = false,
 			format_on_save = false,
+			progress = true,
 			keymaps = { prefix = "<localleader>" },
 			run = true,
 			test = true,
