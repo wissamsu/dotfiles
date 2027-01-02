@@ -28,6 +28,178 @@ function M.setup()
 	}
 end
 
+function M.ensure_intellij(bufnr, timeout_ms)
+	local ok_plugin, uj = pcall(require, "intellij-lsp")
+	if not ok_plugin or not uj.config then
+		return nil
+	end
+	local ok_cm, client_mod = pcall(require, "intellij-lsp.client")
+	if not ok_cm then
+		return nil
+	end
+
+	local function wait_init(c)
+		if c.initialized then
+			return c
+		end
+		vim.wait(timeout_ms or 60000, function()
+			return c.initialized or c:is_stopped()
+		end, 250)
+		if c.initialized and not c:is_stopped() then
+			return c
+		end
+		return nil
+	end
+
+	local name = vim.api.nvim_buf_get_name(bufnr)
+	local covering = name ~= "" and client_mod.find_ancestor_client(name) or nil
+	if covering then
+		return wait_init(covering)
+	end
+
+	local root = client_mod.find_root(bufnr)
+	if not root then
+		return nil
+	end
+	local ok_consent, consent = pcall(require, "intellij-lsp.consent")
+	if not ok_consent then
+		return nil
+	end
+	vim.notify("Starting IntelliJ server for this project... (first start imports the build)", vim.log.levels.INFO)
+	local started_id
+	consent.ensure(uj.config, function(settled)
+		if settled then
+			started_id = vim.lsp.start(client_mod.config(root, uj.config, settled), { attach = false })
+		end
+	end)
+	vim.wait(10000, function()
+		return started_id ~= nil
+	end, 100)
+	local c = started_id and vim.lsp.get_client_by_id(started_id) or nil
+	if not c then
+		return nil
+	end
+	return wait_init(c)
+end
+
+-- Whether a Java-side launch should prefer IntelliJ over jdtls: only when
+-- the project actually involves Kotlin -- it has .kt sources under src/, or
+-- a Kotlin breakpoint is set (in which case jdtls could not hit it reliably).
+-- Pure-Java projects keep debugging through jdtls, and no IntelliJ server is
+-- started for them.
+function M.should_prefer_intellij(root)
+	local ok_bp, dap_bp = pcall(require, "dap.breakpoints")
+	if ok_bp then
+		for bufnr, _ in pairs(dap_bp.get()) do
+			if vim.api.nvim_buf_get_name(bufnr):match("%.kt$") then
+				return true
+			end
+		end
+	end
+	if root and #vim.fn.globpath(root, "src/**/*.kt", false, true) > 0 then
+		return true
+	end
+	return false
+end
+
+-- Resolve a main class for an IntelliJ launch without jdtls: the current
+-- buffer's Debug code lens first, then a project scan (Spring Boot entry
+-- point, then any Java main, then any Kotlin top-level main).
+-- @return string|nil mainClass, string|nil file
+function M.resolve_intellij_main(bufnr, root, client)
+	if client and client.initialized then
+		local res
+		local ok_req = pcall(function()
+			client:request(
+				"textDocument/codeLens",
+				{ textDocument = vim.lsp.util.make_text_document_params(bufnr) },
+				function(_, r)
+					res = r
+				end,
+				bufnr
+			)
+		end)
+		if ok_req then
+			vim.wait(15000, function()
+				return res ~= nil
+			end, 100)
+		end
+		for _, lens in ipairs(res or {}) do
+			local cmd = lens.command
+			local args = cmd and cmd.arguments and cmd.arguments[1]
+			if
+				cmd
+				and cmd.command == "intellij.jvm.runMain"
+				and type(args) == "table"
+				and args.mainClass
+				and args.noDebug == false
+			then
+				return args.mainClass, args.uri and vim.uri_to_fname(args.uri) or vim.api.nvim_buf_get_name(bufnr)
+			end
+		end
+	end
+
+	local function scan_files(pattern)
+		local files = vim.fn.globpath(root, pattern, true, true)
+		table.sort(files)
+		return files
+	end
+
+	local function java_entry(file, spring_only)
+		local ok_lines, lines = pcall(vim.fn.readfile, file)
+		if not ok_lines then
+			return nil
+		end
+		local pkg, has_spring, has_main = nil, false, false
+		for _, line in ipairs(lines) do
+			pkg = pkg or line:match("^%s*package%s+([%w_%.]+)%s*;")
+			if line:find("@SpringBootApplication", 1, true) then
+				has_spring = true
+			end
+			if line:match("static%s+void%s+main%s*%(") then
+				has_main = true
+			end
+		end
+		if (spring_only and has_spring) or (not spring_only and has_main) then
+			local base = vim.fn.fnamemodify(file, ":t:r")
+			return (pkg and (pkg .. ".") or "") .. base
+		end
+		return nil
+	end
+
+	local java_files = scan_files("src/main/**/*.java")
+	for _, pass in ipairs({ "spring-app", "spring-any", "main-method" }) do
+		for _, file in ipairs(java_files) do
+			if pass ~= "spring-any" or not file:match("Application%.java$") then
+				local found = pass == "main-method" and java_entry(file, false) or java_entry(file, true)
+				if found then
+					return found, file
+				end
+			end
+		end
+	end
+
+	for _, file in ipairs(scan_files("src/main/**/*.kt")) do
+		local ok_lines, lines = pcall(vim.fn.readfile, file)
+		if ok_lines then
+			local pkg = ""
+			for _, line in ipairs(lines) do
+				local p = line:match("^%s*package%s+([%w_%.]+)")
+				if p then
+					pkg = p
+				end
+				if line:match("^%s*fun%s+main%s*%(") or line:match("^%s*suspend%s+fun%s+main%s*%(") then
+					local base = vim.fn.fnamemodify(file, ":t:r")
+					local fqcn = pkg ~= "" and (pkg .. "." .. base:sub(1, 1):upper() .. base:sub(2) .. "Kt")
+						or base .. "Kt"
+					return fqcn, file
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
 local function project_root(bufnr)
 	local name = vim.api.nvim_buf_get_name(bufnr)
 	local found = name ~= ""
@@ -93,10 +265,27 @@ function M.launch()
 
 	local bufnr = vim.api.nvim_get_current_buf()
 
-	if #vim.lsp.get_clients({ bufnr = bufnr, name = "intellij" }) > 0 then
-		if vim.api.nvim_get_commands({}).IntellijLspDebug then
-			vim.cmd("IntellijLspDebug")
-			return
+	local ij = M.ensure_intellij(bufnr, 60000)
+	if ij then
+		local ok_l, lic = pcall(function()
+			return require("intellij-lsp").license()
+		end)
+		if not (ok_l and type(lic) == "string" and lic:find("unlicensed", 1, true)) then
+			local root = project_root(bufnr)
+			local main_class, main_file = root and M.resolve_intellij_main(bufnr, root, ij) or nil
+			if main_class then
+				require("intellij-lsp.run").launch(
+					main_class,
+					vim.uri_from_fname(main_file or vim.api.nvim_buf_get_name(bufnr)),
+					false,
+					{ client = ij }
+				)
+				return
+			end
+			if vim.api.nvim_get_commands({}).IntellijLspDebug then
+				vim.cmd("IntellijLspDebug")
+				return
+			end
 		end
 	end
 

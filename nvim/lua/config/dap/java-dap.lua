@@ -379,6 +379,30 @@ function M.launch()
 		return
 	end
 
+	local kd = require("config.dap.kotlin-dap")
+	local ij = kd.should_prefer_intellij(root) and kd.ensure_intellij(bufnr, 60000) or nil
+	if ij then
+		local ok_l, lic = pcall(function()
+			return require("intellij-lsp").license()
+		end)
+		if not (ok_l and type(lic) == "string" and lic:find("unlicensed", 1, true)) then
+			local main_class, main_file = kd.resolve_intellij_main(bufnr, root, ij)
+			if main_class then
+				vim.notify(
+					("Debugging %s via IntelliJ (Java + Kotlin breakpoints)"):format(main_class),
+					vim.log.levels.INFO
+				)
+				require("intellij-lsp.run").launch(
+					main_class,
+					vim.uri_from_fname(main_file or vim.api.nvim_buf_get_name(bufnr)),
+					false,
+					{ client = ij }
+				)
+				return
+			end
+		end
+	end
+
 	local jdtls, start_err = ensure_jdtls(bufnr, root)
 	if not jdtls then
 		vim.notify(start_err or "Could not start jdtls", vim.log.levels.ERROR)
