@@ -2433,9 +2433,46 @@ return {
 			"LaunchAvd",
 		},
 		config = function()
-			vim.env.ANDROID_AVD_HOME = vim.fn.expand("~/.config/.android/avd")
-			vim.g.android_sdk = vim.fn.expand("~/Android/Sdk")
+			-- Only override paths that exist on this machine
+			local avd_home = vim.fn.expand("~/.config/.android/avd")
+			if vim.fn.isdirectory(avd_home) == 1 then
+				vim.env.ANDROID_AVD_HOME = avd_home
+			end
+			local sdk = vim.fn.expand(vim.env.ANDROID_HOME or "~/Android/Sdk")
+			vim.g.android_sdk = sdk
+
 			require("android-nvim").setup()
+
+			-- Launch with the SDK's emulator binary, so the `android` CLI isn't needed
+			vim.api.nvim_create_user_command("LaunchAvd", function()
+				local emulator = sdk .. "/emulator/emulator"
+				if vim.fn.executable(emulator) == 0 then
+					return vim.notify("Emulator not found: " .. emulator, vim.log.levels.ERROR)
+				end
+
+				local res = vim.system({ emulator, "-list-avds" }, { text = true }):wait()
+				if res.code ~= 0 then
+					return vim.notify(res.stderr, vim.log.levels.ERROR)
+				end
+
+				-- Skip any log lines mixed into the list
+				local avds = vim.tbl_filter(function(line)
+					return line:match("^[%w%._%-]+$") ~= nil
+				end, vim.split(res.stdout, "[\r\n]+", { trimempty = true }))
+
+				if #avds == 0 then
+					return vim.notify("No emulators found.", vim.log.levels.WARN)
+				end
+
+				vim.ui.select(avds, { prompt = "AVD to start" }, function(choice)
+					if not choice then
+						return
+					end
+					-- Detached, so the emulator stays open when you quit Neovim
+					vim.fn.jobstart({ emulator, "-avd", choice }, { detach = true })
+					vim.notify("Launching " .. choice)
+				end)
+			end, { force = true })
 		end,
 	},
 	{
