@@ -14,6 +14,7 @@ return {
 	{
 		"JetBrains/intellij-lsp.nvim",
 		dependencies = { "mfussenegger/nvim-dap" }, -- optional: run and debug
+		ft = "kotlin",
 		opts = {
 			filetypes = { "kotlin" },
 			accept_eula = true,
