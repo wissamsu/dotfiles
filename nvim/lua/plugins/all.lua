@@ -2619,6 +2619,153 @@ return {
 			if okk then
 				kd.setup()
 			end
+			local console_partial = {}
+			local console_seen = {}
+			local function append_intellij_console(session, category, output)
+				if not output or output == "" or category == "telemetry" then
+					return
+				end
+				local ok_test, test_mod = pcall(require, "intellij-lsp.test")
+				if ok_test and test_mod.owns(session) then
+					return -- raw runner stream; test.lua renders it in the panel
+				end
+				if category == "console" then
+					local text = vim.trim(output)
+					if text == "" then
+						return
+					end
+					output = text .. "\n"
+				end
+				local ok_ui, ui = pcall(require, "dapui")
+				if not ok_ui or not ui.elements or not ui.elements.console then
+					return
+				end
+				local buf = ui.elements.console.buffer()
+				if not vim.api.nvim_buf_is_valid(buf) then
+					return
+				end
+				-- Fresh log per launch, like the new terminal buffer a Java
+				-- session gets: clear on the first output of a session. (Not
+				-- on terminated -- the finished run's log stays readable
+				-- until the next <leader>dc.) Build output arrives before
+				-- initialized, so first-output is the earliest safe hook.
+				if not console_seen[session.id] then
+					console_seen[session.id] = true
+					console_partial[session.id] = nil
+					console_partial[session.id .. ":started"] = nil
+					vim.bo[buf].modifiable = true
+					vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "" })
+					vim.bo[buf].modifiable = false
+				end
+				local text = (console_partial[session.id] or "") .. output:gsub("\r\n", "\n")
+				local lines = vim.split(text, "\n", { plain = true })
+				console_partial[session.id] = table.remove(lines) or ""
+				if #lines == 0 then
+					return
+				end
+				-- The console buffer is created non-modifiable (terminal
+				-- output normally bypasses that); toggle like dap-ui's canvas.
+				local count = vim.api.nvim_buf_line_count(buf)
+				local first = not console_partial[session.id .. ":started"]
+					and count == 1
+					and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+				if first then
+					console_partial[session.id .. ":started"] = true
+				end
+				vim.bo[buf].modifiable = true
+				if first then
+					vim.api.nvim_buf_set_lines(buf, 0, 1, false, lines)
+				else
+					vim.api.nvim_buf_set_lines(buf, count, count, false, lines)
+				end
+				vim.bo[buf].modifiable = false
+				-- Follow the tail in every console window, like follow_console
+				-- does for Java term_buf below. dap-ui's own autoscroll only
+				-- fires when the console window is the current one, which it
+				-- normally is not while debugging.
+				local last = vim.api.nvim_buf_line_count(buf)
+				for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+					pcall(vim.api.nvim_win_set_cursor, win, { last, 0 })
+				end
+			end
+			dap.defaults.intellij_jvm.on_output = function(session, body)
+				if body then
+					append_intellij_console(session, body.category, body.output)
+				end
+			end
+
+			-- The JetBrains adapter launches the debuggee via a runInTerminal
+			-- reverse request. nvim-dap's default handler termopens it in the
+			-- dap-ui console buffer -- which now already holds the build log
+			-- (and termopen refuses modified buffers, then clears the lines).
+			-- Emulate the VSCode internalConsole semantics the plugin asks
+			-- for: spawn the process detached and stream its stdout/stderr
+			-- into the same console buffer, interleaved with output events.
+			-- Patch the per-session handler table instead of the adapter's:
+			-- new_session merges adapter handlers over the defaults with
+			-- tbl_extend('error', ...), so an adapter-level runInTerminal
+			-- override fails session creation. on_session fires at session
+			-- activation, before initialize/launch, hence before any
+			-- runInTerminal reverse request can arrive.
+			dap.listeners.on_session["user-intellij-run-in-terminal"] = function(_, session)
+				if not session or not session.config or session.config.type ~= "intellij_jvm" then
+					return
+				end
+				session.handlers.reverse_requests.runInTerminal = function(_, request)
+					local body = request.arguments or {}
+					local function feed(category)
+						return function(_, data)
+							if data and #data > 0 then
+								append_intellij_console(session, category, table.concat(data, "\n"))
+							end
+						end
+					end
+					local jobid = vim.fn.jobstart(body.args or {}, {
+						cwd = (body.cwd and body.cwd ~= "") and body.cwd or nil,
+						env = body.env or {},
+						on_stdout = feed("stdout"),
+						on_stderr = feed("stderr"),
+					})
+					if jobid <= 0 then
+						session:response(request, { success = false, message = "Could not spawn process" })
+					else
+						session:response(request, {
+							success = true,
+							body = { processId = vim.fn.jobpid(jobid) },
+						})
+					end
+				end
+			end
+
+			local function remove_plugin_panel_listeners()
+				dap.listeners.before.event_output["intellij-lsp.run.panel"] = nil
+				dap.listeners.after.event_output["intellij-lsp.run"] = nil
+			end
+			remove_plugin_panel_listeners()
+			vim.schedule(remove_plugin_panel_listeners)
+
+			local test_panel_opened = {}
+			dap.listeners.after.event_output["user-intellij-test-panel"] = function(session, _)
+				remove_plugin_panel_listeners()
+				if not session or not session.config or session.config.type ~= "intellij_jvm" then
+					return
+				end
+				local ok_test, test_mod = pcall(require, "intellij-lsp.test")
+				if ok_test and test_mod.owns(session) and not test_panel_opened[session.id] then
+					test_panel_opened[session.id] = true
+					vim.schedule(function()
+						require("intellij-lsp.output").open({ focus = false })
+					end)
+				end
+			end
+			dap.listeners.after.event_terminated["user-intellij-console"] = function(session)
+				if session then
+					test_panel_opened[session.id] = nil
+					console_partial[session.id] = nil
+					console_partial[session.id .. ":started"] = nil
+					console_seen[session.id] = nil
+				end
+			end
 			local okj, jsd = pcall(require, "config.dap.javascript-dap")
 			if okj then
 				pcall(jsd.setup)
